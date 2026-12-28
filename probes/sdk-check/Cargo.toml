@@ -1,0 +1,14 @@
+[package]
+name = "uvvy-sdk-check"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+tdlib-rs = { version = "=1.4.0", features = ["local-tdlib"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+matrix-sdk = "=0.21.0"
+matrix-sdk-ui = "=0.21.0"
+
+[workspace]
+resolver = "3"

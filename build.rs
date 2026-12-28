@@ -1,0 +1,16 @@
+use std::{env, fs, path::PathBuf};
+
+fn main() {
+    let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    for name in ["chat-card", "header"] {
+        let path = format!("ui/{name}.syna");
+        println!("cargo:rerun-if-changed={path}");
+        let source = fs::read_to_string(&path).unwrap();
+        let document = syna_syntax::parse(&path, &source).unwrap_or_else(|e| panic!("{e}"));
+        fs::write(
+            output.join(format!("{name}.rs")),
+            syna_syntax::generate_rust(&document),
+        )
+        .unwrap();
+    }
+}

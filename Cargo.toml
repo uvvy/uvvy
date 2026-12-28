@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "uvvy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[features]
+dev = ["syna/reload", "syna-host-winit/reload", "syna-declarative/reload"]
+
+[dependencies]
+dejavu = "2.37.0"
+syna = { path = "../syna/crates/syna", features = ["wgpu", "accesskit"] }
+syna-declarative = { path = "../syna/crates/syna-declarative", default-features = false }
+syna-host-winit = { path = "../syna/crates/syna-host-winit" }
+
+[patch.crates-io]
+accesskit_macos = { path = "../syna/vendor/accesskit_macos" }
+
+[build-dependencies]
+syna-syntax = { path = "../syna/crates/syna-syntax", features = ["parser"] }
