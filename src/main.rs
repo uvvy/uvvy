@@ -2,9 +2,15 @@ mod cache_bench;
 mod cli;
 mod domain;
 mod fixtures;
+mod interaction;
 mod model;
+#[cfg(test)]
+mod product_test;
 mod replay;
+mod session;
+mod timeline;
 mod view;
+mod workflow;
 
 use domain::{Connection, Conversation, Packet};
 use std::{
@@ -22,9 +28,15 @@ use syna::{
     widgets::accessibility::ListRequest,
 };
 use syna_declarative::{Registry, Screen, syntax::Document};
+use timeline::Timeline;
+use workflow::{Delivery, Focus, Position, Workflow};
 
+const DESKTOP: Size = Size {
+    width: 1060.,
+    height: 748.,
+};
 const ROW: f32 = 72.;
-const HEADER: f32 = 88.;
+const HEADER: f32 = 121.;
 const SIZE: Size = Size {
     width: 440.,
     height: 736.,
@@ -44,7 +56,22 @@ fn fill(ui: &mut Ui, entity: Entity, color: u32) {
         .unwrap();
 }
 
+fn fonts() -> Text {
+    Text::new([Arc::<[u8]>::from(dejavu::sans::regular())], 1024 * 1024).unwrap()
+}
+
 struct Inbox {
+    #[cfg(feature = "dev")]
+    root: Container,
+    left: Container,
+    timeline: Timeline,
+    flow: Workflow,
+    cursor: [f32; 2],
+    pressed: Option<Entity>,
+    selecting: bool,
+    next_tick: Option<Duration>,
+    state_path: Option<std::path::PathBuf>,
+
     ui: Ui,
     extractor: Extractor,
     size: Size,
@@ -71,12 +98,11 @@ impl Inbox {
         view::validate(&template, true)?;
         view::validate(&heading, false)?;
         let mut ui = Ui::default();
-        ui.layout.set_text(
-            Text::new([Arc::<[u8]>::from(dejavu::sans::regular())], 1024 * 1024).unwrap(),
-            1.,
-        );
-        let root = ui.column();
+        ui.layout.set_text(fonts(), 1.);
+        let shell = ui.container(Absolute::default());
+        let root = shell.child(&mut ui, Flex::default());
         fill(&mut ui, root.0, BASE);
+        let timeline = Timeline::new(&mut ui, shell)?;
         let banner = root.child(&mut ui, Stack::default());
         fill(&mut ui, banner.0, 0x101725ff);
         ui.world
@@ -90,6 +116,9 @@ impl Inbox {
         let mut list = KeyedList::new(&mut ui);
         ui.world.attach(root.0, list.root.0).unwrap();
         ui.world
+            .insert(list.root.0, syna::input::Interactive::default())
+            .unwrap();
+        ui.world
             .set(
                 list.root.0,
                 Attached::<FlexItem>::VALUE,
@@ -99,6 +128,16 @@ impl Inbox {
         let (accounts, chats) = fixtures::Accounts::mixed();
         list.replace(chats.keys().map(|&key| (key, ROW)));
         let mut app = Self {
+            #[cfg(feature = "dev")]
+            root: shell,
+            left: root,
+            timeline,
+            flow: Workflow::default(),
+            cursor: [0., 0.],
+            pressed: None,
+            selecting: false,
+            next_tick: None,
+            state_path: None,
             ui,
             extractor: Extractor::default(),
             size: SIZE,
@@ -121,15 +160,52 @@ impl Inbox {
         Ok(app)
     }
 
+    fn split(&self) -> bool {
+        self.size.width >= 760. && self.flow.active.is_some()
+    }
+    fn left_width(&self) -> f32 {
+        if self.split() { 364. } else { self.size.width }
+    }
+    fn left_visible(&self) -> bool {
+        self.flow.active.is_none() || self.split()
+    }
     fn resize(&mut self, size: Size) {
         self.size = size;
+        let width = self.left_width();
+        let x = if self.split() {
+            width + 1.
+        } else if self.flow.active.is_none() {
+            size.width
+        } else {
+            0.
+        };
+        let left = if self.left_visible() { 0. } else { -width };
+        timeline::place(&mut self.ui, self.left.0, left, 0., width, size.height);
+        let w = if self.split() {
+            size.width - x
+        } else {
+            size.width
+        };
+        timeline::place(&mut self.ui, self.timeline.pane.0, x, 0., w, size.height);
         self.list.resize_window(
             Size {
                 height: (size.height - HEADER).max(0.),
-                ..size
+                width,
             },
             ListAnchor::Leading,
         );
+        self.timeline.resize(&mut self.ui, w, size.height);
+    }
+
+    fn monochrome(&mut self) {
+        for chat in self.chats.values_mut() {
+            chat.account.tint = "#536278";
+        }
+        for (key, screen) in &mut self.cards {
+            screen
+                .reconcile_with(&mut self.ui, &self.template, &view::card(&self.chats[key]))
+                .unwrap();
+        }
     }
 
     fn filter(&mut self) {
@@ -141,16 +217,31 @@ impl Inbox {
         let keys: Vec<_> = self
             .chats
             .values()
+            .filter(|chat| match self.flow.folder {
+                1 => chat.unread > 0,
+                2 => !chat.draft.is_empty(),
+                _ => true,
+            })
             .filter(|chat| {
                 [
                     chat.name.as_str(),
                     chat.account.label,
                     chat.preview.as_str(),
+                    chat.draft.as_str(),
                 ]
                 .iter()
                 .any(|field| field.to_lowercase().contains(&term))
             })
-            .map(|chat| (chat.key, ROW))
+            .map(|chat| {
+                (
+                    chat.key,
+                    if chat.draft.is_empty() {
+                        ROW
+                    } else {
+                        ROW + 22.
+                    },
+                )
+            })
             .collect();
         if !term.is_empty() && self.before_filter.is_none() {
             self.before_filter = self.list.selected().map(|key| (key, self.list.offset()));
@@ -177,6 +268,9 @@ impl Inbox {
     fn receive(&mut self, packet: Packet) {
         let session = packet.target.session;
         let mut refilter = false;
+        let follow = self.timeline.end() && self.flow.search.is_none();
+        let mut appended = false;
+        let mut changed = false;
         for local in self.accounts.store.receive(packet) {
             let target = Conversation { session, local };
             let Some(&key) = self.accounts.rows.get(&target) else {
@@ -185,6 +279,30 @@ impl Inbox {
             let chat = self.chats.get_mut(&key).unwrap();
             let prior = chat.clone();
             chat.refresh(&self.accounts.store);
+            if chat.offline
+                && !prior.offline
+                && let Some(state) = self.flow.rooms.get_mut(&target)
+            {
+                for send in &mut state.sends {
+                    if send.status == Delivery::Pending {
+                        send.status = Delivery::Uncertain;
+                    }
+                }
+            }
+            if self.flow.active == Some(target) {
+                changed = true;
+                if chat.unread > prior.unread {
+                    appended = true;
+                    let reading = self.flow.rooms.get_mut(&target).unwrap();
+                    if !follow {
+                        reading.newer += chat.unread - prior.unread;
+                    } else {
+                        self.accounts.store.room_mut(target).unwrap().unread = 0;
+                        chat.unread = 0;
+                    }
+                }
+            }
+            refilter |= self.flow.folder == 1 && prior.unread != chat.unread;
             if *chat == prior {
                 continue;
             }
@@ -196,13 +314,19 @@ impl Inbox {
                     .unwrap();
             }
         }
+        if changed {
+            self.refresh_thread();
+            if follow && appended {
+                self.timeline.list.apply(ListAction::Last);
+            }
+        }
         if refilter {
             self.rebuild(false)
         }
     }
 
     fn simulate(&mut self, key: NamedKey) {
-        let Some(row) = self.list.selected() else {
+        let Some(row) = self.destination() else {
             return;
         };
         let chat = &self.chats[&row];
@@ -216,6 +340,14 @@ impl Inbox {
             }),
             NamedKey::F3 if !chat.offline => source.incoming(target.local),
             NamedKey::F4 => {
+                if self
+                    .flow
+                    .active
+                    .is_some_and(|id| id.session == target.session)
+                {
+                    self.close_thread();
+                }
+                self.flow.rooms.retain(|id, _| id.session != target.session);
                 self.accounts.remove(target.session);
                 self.chats.retain(|_, c| c.target.session != target.session);
                 self.rebuild(false);
@@ -223,6 +355,10 @@ impl Inbox {
             }
             _ => return,
         };
+        self.enqueue(event);
+    }
+
+    fn enqueue(&mut self, event: Packet) {
         // A fixture producer is already on the owner thread. If the
         // mailbox is full, the per-session sequencer can stage it directly.
         if let Some(address) = &self.address {
@@ -235,6 +371,7 @@ impl Inbox {
     }
 
     fn draw(&mut self, now: Duration) -> host::Frame {
+        self.chrome();
         let ui = &mut self.ui;
         let selected = self.list.selected();
         if self.dirty || self.shown != selected {
@@ -244,7 +381,7 @@ impl Inbox {
                 .reconcile_with(
                     ui,
                     &self.heading,
-                    &view::header(&source, &self.query, self.count),
+                    &view::header(&source, &self.query, self.count, self.flow.folder),
                 )
                 .unwrap();
             self.dirty = false;
@@ -283,6 +420,13 @@ impl Inbox {
                 .unwrap()
                 .update(ui, &mut frame)
                 .unwrap();
+        }
+        if self.flow.active.is_some() {
+            self.timeline.redraw(
+                ui,
+                &mut frame,
+                self.flow.focus == Focus::History || self.flow.focus == Focus::Search,
+            );
         }
         let stats = ui
             .update_frame(
@@ -347,89 +491,45 @@ impl Application for Inbox {
         (&mut self.ui, &mut self.extractor)
     }
     fn semantics(&self, window: &mut syna::a11y::Window) {
-        let state = self.list.semantics(|key| {
-            let c = &self.chats[&key];
-            format!(
-                "{}, {}, {}, {} unread",
-                c.name,
-                c.source(),
-                c.preview,
-                c.unread
-            )
-        });
-        let list = self
-            .list
-            .accessibility(&self.ui, state, "Inbox", "Chat", "chats", None);
-        self.ui.accessibility(window, "Uvvy", [list]);
+        self.provide(window)
     }
     fn event(&mut self, event: Event, host: &mut HostContext<'_>) {
-        match event {
-            Event::Viewport(view) => self.resize(view.size),
-            Event::Key {
-                key: Key::Named(key @ (NamedKey::F2 | NamedKey::F3 | NamedKey::F4)),
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } if modifiers == Default::default() => self.simulate(key),
-            Event::Key {
-                key,
-                text,
-                pressed: true,
-                modifiers,
-                ..
-            } if !modifiers.control && !modifiers.alt && !modifiers.meta => self.key(key, text),
-            Event::Commit(text) => {
-                self.query.push_str(&text);
-                self.filter();
-            }
-            Event::Focus(focused) => {
-                self.list.apply(ListAction::Focus(focused));
-            }
-            Event::Scroll(delta) => {
-                let amount = match delta {
-                    Scroll::Lines([_, y]) => y * ROW,
-                    Scroll::Pixels([_, y]) => y,
-                };
-                self.list.apply(ListAction::Scroll(-f64::from(amount)));
-            }
-            Event::Pointer {
-                position: [x, y],
-                change:
-                    change @ (PointerChange::Down(PointerButton::Primary)
-                    | PointerChange::Up(PointerButton::Primary)),
-                ..
-            } => {
-                self.list
-                    .pointer([x, y - HEADER], matches!(change, PointerChange::Down(_)));
-            }
-            Event::Access(request) => {
-                if let Some(ListRequest::List(action)) = self.list.accessible_request(request, None)
-                {
-                    self.list.apply(action);
-                }
-            }
-            _ => return,
-        }
-        host.request_redraw();
+        self.interact(event, host);
     }
     fn frame(&mut self, host: &mut HostContext<'_>) -> host::Frame {
-        self.draw(host.now)
+        self.schedule(host);
+        self.sync_focus();
+        let out = self.draw(host.now);
+        if self.sync_focus() {
+            host.request_redraw();
+        }
+        host.set_ime_area(self.timeline.field.caret(&self.ui));
+        out
     }
 
     #[cfg(feature = "dev")]
     fn development(&self) -> Option<host::Development<Self>> {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let mut dev = host::Development::new(
-            self.ui.world.parent(self.list.root.0).unwrap(),
-            |app: &mut Self| &mut app.ui,
-        );
-        for path in [view::HEADER, view::CARD] {
+        let mut dev = host::Development::new(self.root.0, |app: &mut Self| &mut app.ui);
+        for path in [
+            view::HEADER,
+            view::CARD,
+            view::TOP,
+            view::BAR,
+            view::MESSAGE,
+        ] {
             dev.resource(
                 dir.join(path),
                 move |_, text| view::parse(path, text),
                 move |app, doc| {
-                    if path == view::HEADER {
+                    if path == view::TOP {
+                        app.timeline.title = doc.clone();
+                    } else if path == view::BAR {
+                        app.timeline.composer = doc.clone();
+                    } else if path == view::MESSAGE {
+                        app.timeline.template = doc.clone();
+                        app.timeline.dirty = true;
+                    } else if path == view::HEADER {
                         app.heading = doc.clone();
                         app.dirty = true;
                     } else {
@@ -475,14 +575,18 @@ fn main() -> Result<(), String> {
             syna::render::cpu_frame(app.extractor.scene(), SIZE.width as u16, SIZE.height as u16);
         return std::fs::write("inbox.png", pixels.into_png().unwrap()).map_err(|e| e.to_string());
     }
+    app.restore_profile()?;
+    if std::env::var_os("UVVY_MONO_BADGES").is_some() {
+        app.monochrome();
+    }
     syna_host_winit::run(
         app,
         syna_host_winit::Options {
             title: "Uvvy".into(),
-            size: SIZE,
+            size: DESKTOP,
             minimum: Size {
                 width: 360.,
-                height: 260.,
+                height: 380.,
             },
         },
     )

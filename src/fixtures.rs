@@ -51,6 +51,7 @@ pub trait Feed: Adapter {
     fn emit(&mut self, local: u64, change: Change) -> Packet;
     fn open(&mut self, chat: &Chat) -> Packet;
     fn incoming(&mut self, local: u64) -> Packet;
+    fn resume(&mut self, last: u64);
     fn status(&mut self, state: Connection) -> Packet {
         self.emit(0, Change::Connection(state))
     }
@@ -76,6 +77,14 @@ impl<P: Protocol> Feed for Fixture<P> {
     fn open(&mut self, chat: &Chat) -> Packet {
         let mut initial = room(&chat.name, &chat.preview, chat.unread);
         self.protocol.populate(chat, &mut initial);
+        let mut last = initial.messages.remove(&10).unwrap();
+        last.sender = last
+            .body
+            .summary()
+            .split_once(" · ")
+            .map_or("Update", |(sender, _)| sender)
+            .to_owned();
+        initial.merge(Message { id: 100, ..last });
         self.emit(chat.target.local, Change::Open(initial))
     }
     fn emit(&mut self, local: u64, change: Change) -> Packet {
@@ -88,6 +97,9 @@ impl<P: Protocol> Feed for Fixture<P> {
             seq: self.issued,
             change,
         }
+    }
+    fn resume(&mut self, last: u64) {
+        self.next_message = self.next_message.max(last);
     }
     fn incoming(&mut self, local: u64) -> Packet {
         self.next_message += 1;
@@ -108,11 +120,11 @@ impl<P: Protocol> Adapter for Fixture<P> {
     fn challenge(&self) -> Connection {
         self.protocol.challenge()
     }
-    fn post(&mut self, reply: Reply, thread_root: u64) -> Packet {
+    fn post(&mut self, reply: Reply, thread_root: Option<u64>) -> Packet {
         self.next_message += 1;
         let mut message = Message::text(self.next_message, reply.text);
-        message.reply_to = Some(reply.parent);
-        message.thread_root = Some(thread_root);
+        message.reply_to = reply.parent;
+        message.thread_root = thread_root;
         self.emit(reply.target.local, Change::Posted(message))
     }
 }
@@ -306,6 +318,7 @@ fn fixtures() -> impl Iterator<Item = (Kind, Chat)> {
                 initials,
                 color,
                 preview: preview.into(),
+                draft: String::new(),
                 unread,
                 name: if i < rows.len() {
                     name.into()
@@ -320,4 +333,38 @@ fn fixtures() -> impl Iterator<Item = (Kind, Chat)> {
 
 pub fn sample_chats() -> impl Iterator<Item = Chat> {
     fixtures().map(|(_, chat)| chat)
+}
+
+// The first page is cached. Older pages arrive separately so prepending
+// and restoring a reader do not rely on complete history being mounted.
+pub fn history(first: u64, end: u64) -> Vec<Message> {
+    let lines = [
+        "Where should we meet?",
+        "The north entrance is open again.",
+        "I’ll pin the route here. Follow the river until you reach the wooden footbridge and then take the path on the left.",
+        "I have the map and a spare charger.",
+        "Can we leave a little earlier?",
+        "Yes, that works for me.",
+        "A few notes for the weekend #plans",
+        "Let’s keep this thread for updates.",
+    ];
+    (first..end)
+        .map(|id| {
+            let mut m = Message::text(id, lines[id as usize % lines.len()]);
+            m.sender = if id.is_multiple_of(2) { "Iris" } else { "Sam" }.into();
+            if id == 93 {
+                m.has_photo = true;
+                m.body = Body::Text("The view from the ridge yesterday.".into());
+            }
+            if id == 98 {
+                m.body = Body::Text("I’ll bring coffee. Who wants some? #plans".into());
+            }
+            if id == 99 {
+                m.body = Body::Text("Count me in!".into());
+                m.reply_to = Some(98);
+                m.thread_root = Some(98);
+            }
+            m
+        })
+        .collect()
 }

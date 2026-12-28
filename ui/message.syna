@@ -1,0 +1,11 @@
+absolute {
+    caption key="author" text=message.author style.color=(message.mine ? "#8de9ce" : "#abbcff") style.font-size=14 absolute.left=20 absolute.top=11 absolute.width=98 absolute.height=19
+    caption key="status" text=message.detail style.color="#9ed7d0" style.font-size=12 absolute.right=19 absolute.top=12 absolute.height=18
+    if message.quoted {
+        caption key="reply" text=message.quote style.color="#a2b3cc" style.font-size=13 absolute.left=20 absolute.right=22 absolute.top=33 absolute.height=19
+    }
+    if message.photo {
+        stack key="photo" absolute.left=20 absolute.right=20 absolute.top=34 absolute.height=124 {}
+    }
+    caption key="body" text=message.body style.color="#ecf1fc" style.font-size=16 absolute.left=20 absolute.right=20 absolute.top=(message.photo ? 167 : (message.quoted ? 56 : 34)) absolute.bottom=11
+}

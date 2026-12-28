@@ -1,0 +1,6 @@
+absolute {
+    caption key="source" text=bar.source style.color="#8fdccf" style.font-size=13 absolute.left=16 absolute.top=10 absolute.right=117 absolute.height=21
+    caption key="action" text=bar.action style.color="#ffca97" style.font-size=14 absolute.right=12 absolute.top=9 absolute.width=96 absolute.height=23
+    caption key="hint" text=bar.hint style.color="#b8c5dc" style.font-size=13 absolute.left=16 absolute.top=35 absolute.right=16 absolute.height=21
+    chip key="send" text=bar.send style.background="#82e4ca" style.color="#0e3036" style.font-size=15 absolute.right=14 absolute.top=63 absolute.width=68 absolute.height=42
+}

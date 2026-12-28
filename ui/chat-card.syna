@@ -4,6 +4,9 @@ absolute {
     caption key="name" text=chat.name style.color="#f2f4ff" style.font-size=16 absolute.left=80 absolute.top=14 absolute.right=84 absolute.height=22
     caption key="preview" text=chat.preview style.color="#a9b5ca" style.font-size=13 absolute.left=80 absolute.top=39 absolute.right=55 absolute.height=21
     caption key="time" text=chat.time style.color=(chat.unread ? "#73e2c3" : "#95a3ba") style.font-size=12 absolute.right=18 absolute.top=16
+    if chat.draft {
+        caption key="draft" text=chat.note style.color="#ffbd98" style.font-size=13 absolute.left=80 absolute.top=62 absolute.right=24 absolute.height=19
+    }
     if chat.unread {
         disc key="unread" text=chat.count diameter=21 style.background="#73e2c3" style.color="#09271f" style.font-size=12 absolute.right=18 absolute.top=37 absolute.width=21 absolute.height=21
     }

@@ -2,7 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["chat-card", "header"] {
+    for name in ["chat-card", "header", "conversation", "composer", "message"] {
         let path = format!("ui/{name}.syna");
         println!("cargo:rerun-if-changed={path}");
         let source = fs::read_to_string(&path).unwrap();

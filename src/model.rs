@@ -18,6 +18,7 @@ pub struct Chat {
     pub initials: &'static str,
     pub color: &'static str,
     pub preview: String,
+    pub draft: String,
     pub time: &'static str,
     pub unread: u32,
 }

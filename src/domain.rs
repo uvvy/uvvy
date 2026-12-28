@@ -36,7 +36,7 @@ pub enum Access {
     Invited,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Body {
     Text(String),
     Redacted,
@@ -55,8 +55,10 @@ impl Body {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Message {
+    pub sender: String,
+    pub has_photo: bool,
     pub id: u64,
     pub revision: u64,
     pub reply_to: Option<u64>,
@@ -68,6 +70,8 @@ impl Message {
     pub fn text(id: u64, text: impl Into<String>) -> Self {
         Self {
             id,
+            sender: String::new(),
+            has_photo: false,
             revision: 1,
             body: Body::Text(text.into()),
             reply_to: None,
@@ -129,7 +133,7 @@ pub struct Packet {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reply {
     pub target: Conversation,
-    pub parent: u64,
+    pub parent: Option<u64>,
     pub text: String,
 }
 
@@ -144,7 +148,7 @@ pub enum Refusal {
 pub trait Adapter {
     fn session(&self) -> Session;
     fn challenge(&self) -> Connection;
-    fn post(&mut self, reply: Reply, thread_root: u64) -> Packet;
+    fn post(&mut self, reply: Reply, thread_root: Option<u64>) -> Packet;
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -254,10 +258,21 @@ impl Store {
         if room.access != Access::Member {
             return Err(Refusal::Forbidden);
         }
-        let parent = room
-            .messages
-            .get(&reply.parent)
-            .ok_or(Refusal::MissingParent)?;
-        Ok(adapter.post(reply, parent.thread_root.unwrap_or(parent.id)))
+        let root = match reply.parent {
+            Some(id) => {
+                let parent = room.messages.get(&id).ok_or(Refusal::MissingParent)?;
+                Some(parent.thread_root.unwrap_or(parent.id))
+            }
+            None => None,
+        };
+        Ok(adapter.post(reply, root))
+    }
+
+    pub fn room_mut(&mut self, target: Conversation) -> Option<&mut Room> {
+        self.streams
+            .get_mut(&target.session)?
+            .account
+            .rooms
+            .get_mut(&target.local)
     }
 }

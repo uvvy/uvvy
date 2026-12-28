@@ -3,4 +3,7 @@ absolute {
     caption key="source" text=inbox.source style.color="#83e4c9" style.font-size=13 absolute.right=18 absolute.top=22
     caption key="filter" text=inbox.filter style.color="#b9c6db" style.font-size=14 absolute.left=19 absolute.top=55 absolute.right=79 absolute.height=20
     caption key="total" text=inbox.total style.color="#b9c6db" style.font-size=13 absolute.right=18 absolute.top=55
+    chip key="all" style.background=(inbox.all ? "#1c4449" : "#1a273a") text="All chats" style.color=(inbox.all ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=14 absolute.top=81 absolute.width=101 absolute.height=31
+    chip key="unread" style.background=(inbox.unread ? "#1c4449" : "#1a273a") text="Unread" style.color=(inbox.unread ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=127 absolute.top=81 absolute.width=101 absolute.height=31
+    chip key="drafts" style.background=(inbox.drafts ? "#1c4449" : "#1a273a") text="Drafts" style.color=(inbox.drafts ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=240 absolute.top=81 absolute.width=101 absolute.height=31
 }

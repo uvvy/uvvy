@@ -1,0 +1,513 @@
+use super::*;
+use std::ops::{Deref, DerefMut};
+use syna::{
+    a11y::{self, Action, ActionData, NodeId, Request},
+    host::{MemoryClipboard, Viewport, Window},
+};
+
+const WIDE: Size = Size {
+    width: 1060.,
+    height: 748.,
+};
+
+struct Driver {
+    window: Window<Inbox>,
+    clipboard: MemoryClipboard,
+    now: Duration,
+}
+impl Deref for Driver {
+    type Target = Inbox;
+    fn deref(&self) -> &Inbox {
+        &self.window.app
+    }
+}
+impl DerefMut for Driver {
+    fn deref_mut(&mut self) -> &mut Inbox {
+        &mut self.window.app
+    }
+}
+
+impl Driver {
+    fn new(size: Size) -> Self {
+        let mut d = Self {
+            window: Window::new(Inbox::new().unwrap(), || {}),
+            clipboard: MemoryClipboard::default(),
+            now: Duration::ZERO,
+        };
+        d.event(Event::Viewport(Viewport { size, scale: 1. }));
+        d.event(Event::Focus(true));
+        d
+    }
+    fn event(&mut self, event: Event) {
+        self.window.event(event, self.now, &mut self.clipboard);
+        self.paint();
+    }
+    fn paint(&mut self) {
+        if self.window.pending() {
+            self.window.dispatch(self.now, &mut self.clipboard);
+        }
+        self.window.frame(self.now, &mut self.clipboard);
+        let mut tree = a11y::Window::default();
+        self.window.app.semantics(&mut tree);
+    }
+    fn tick(&mut self) {
+        self.now += Duration::from_millis(500);
+        self.paint();
+    }
+    fn press(&mut self, key: NamedKey) {
+        self.event(Event::Key {
+            key: Key::Named(key),
+            text: None,
+            pressed: true,
+            modifiers: Default::default(),
+            repeat: false,
+        });
+    }
+    fn ctrl(&mut self, key: &str) {
+        self.event(Event::Key {
+            key: Key::Character(key.into()),
+            text: None,
+            pressed: true,
+            modifiers: Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            repeat: false,
+        });
+    }
+    fn click(&mut self, p: [f32; 2]) {
+        for change in [
+            PointerChange::Down(PointerButton::Primary),
+            PointerChange::Up(PointerButton::Primary),
+        ] {
+            self.event(Event::Pointer {
+                position: p,
+                change,
+                modifiers: Default::default(),
+            });
+        }
+    }
+    fn button(&mut self, id: Entity) {
+        let bounds = self.ui.accessible_bounds(id).unwrap();
+        self.click([
+            bounds.x + bounds.size.width / 2.,
+            bounds.y + bounds.size.height / 2.,
+        ]);
+    }
+    fn access_click(&mut self, owner: Entity, target: NodeId) {
+        self.event(Event::Access(Request {
+            owner,
+            target,
+            action: Action::Click,
+            data: None,
+        }));
+    }
+    fn set_value(&mut self, value: &str) {
+        let owner = self.timeline.field.root();
+        self.event(Event::Access(Request {
+            owner,
+            target: a11y::ROOT,
+            action: Action::SetValue,
+            data: Some(ActionData::Value(value.into())),
+        }));
+    }
+    fn capture(&self, name: &str) {
+        if let Some(dir) = std::env::var_os("UVVY_CAPTURE_DIR") {
+            let pixels = syna::render::cpu_frame(
+                self.extractor.scene(),
+                self.size.width as u16,
+                self.size.height as u16,
+            );
+            std::fs::write(
+                std::path::PathBuf::from(dir).join(format!("{name}.png")),
+                pixels.into_png().unwrap(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+fn keyboard_product_path_survives_switch_during_ack() {
+    for size in [SIZE, WIDE] {
+        let mut d = Driver::new(size);
+        let first = d.chats[&1].target;
+        let other = d.chats[&3].target;
+        d.event(Event::Commit("Field notes".into()));
+        d.press(NamedKey::Enter);
+        assert_eq!(d.flow.active, Some(first));
+        assert_eq!(d.timeline.list.selected(), Some(98));
+        let before = Position::capture(&d.timeline.list);
+        d.ctrl("f");
+        d.event(Event::Commit("#plans".into()));
+        assert!(d.flow.search.as_ref().unwrap().hits.len() > 5);
+        d.press(NamedKey::Enter);
+        assert_ne!(d.timeline.list.selected(), Some(98));
+        d.press(NamedKey::Escape);
+        let after = Position::capture(&d.timeline.list);
+        assert_eq!(
+            (after.leading, after.inset, after.selected),
+            (before.leading, before.inset, before.selected)
+        );
+        assert_eq!(d.flow.focus, Focus::History);
+        d.press(NamedKey::Enter);
+        d.event(Event::Commit("One coffee please".into()));
+        assert_eq!(d.flow.rooms[&first].reply, Some(98));
+        d.press(NamedKey::Enter);
+        d.tick();
+        assert_eq!(d.flow.rooms[&first].sends[0].status, Delivery::Pending);
+        d.press(NamedKey::F2);
+        d.tick();
+        assert_eq!(d.flow.rooms[&first].sends[0].status, Delivery::Uncertain);
+        d.press(NamedKey::Escape);
+        d.press(NamedKey::Escape);
+        d.press(NamedKey::ArrowDown);
+        d.press(NamedKey::Enter);
+        assert_eq!(d.flow.active, Some(other));
+        d.press(NamedKey::Tab);
+        d.event(Event::Commit("Community draft".into()));
+        d.press(NamedKey::Escape);
+        d.press(NamedKey::Escape);
+        d.press(NamedKey::ArrowUp);
+        d.press(NamedKey::Enter);
+        d.press(NamedKey::F2);
+        d.tick();
+        let state = &d.flow.rooms[&first];
+        assert_eq!(state.sends[0].status, Delivery::Confirmed);
+        let room = d.accounts.store.room(first).unwrap();
+        assert_eq!(
+            room.messages
+                .values()
+                .filter(|m| m.body.summary() == "One coffee please" && m.reply_to == Some(98))
+                .count(),
+            1
+        );
+        assert_eq!(d.flow.rooms[&other].draft, "Community draft");
+        assert!(d.flow.rooms[&other].sends.is_empty());
+        assert_eq!(d.timeline.items.last().unwrap().key, state.sends[0].key);
+    }
+}
+
+#[test]
+fn pointer_and_accessibility_open_find_reply_and_retry() {
+    for size in [WIDE, SIZE] {
+        let mut d = Driver::new(size);
+        d.click([50., HEADER + 30.]);
+        let id = d.chats[&1].target;
+        assert_eq!(d.flow.active, Some(id));
+        d.tick();
+        assert!(d.timeline.list.mounted(98).is_some());
+        d.capture(if size == WIDE { "wide" } else { "compact" });
+        let search = d.timeline.top.entity(&["search"]).unwrap();
+        d.button(search);
+        d.set_value("#plans");
+        assert_eq!(d.timeline.list.selected(), Some(98));
+        let jump = d.timeline.top.entity(&["jump"]).unwrap();
+        d.access_click(jump, a11y::ROOT);
+        assert_ne!(d.timeline.list.selected(), Some(98));
+        d.access_click(search, a11y::ROOT);
+        let reply = d.timeline.bar.entity(&["action"]).unwrap();
+        d.button(reply);
+        d.set_value("A reply");
+        d.press(NamedKey::F7);
+        let send = d.timeline.bar.entity(&["send"]).unwrap();
+        d.button(send);
+        d.tick();
+        assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Failed);
+        d.access_click(reply, a11y::ROOT);
+        d.tick();
+        d.tick();
+        assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Confirmed);
+        let back = d.timeline.top.entity(&["back"]).unwrap();
+        d.button(back);
+        let list = d.list.root.0;
+        d.access_click(list, NodeId(4));
+        assert_eq!(d.flow.active, Some(d.chats[&3].target));
+        d.set_value("A standalone message");
+        d.access_click(send, a11y::ROOT);
+        d.tick();
+        d.tick();
+        assert_eq!(
+            d.timeline.items.last().unwrap().body,
+            "A standalone message"
+        );
+    }
+}
+
+#[test]
+fn paging_media_and_reflow_preserve_a_fractional_anchor_and_only_follow_at_end() {
+    let mut d = Driver::new(WIDE);
+    d.press(NamedKey::Enter);
+    let id = d.flow.active.unwrap();
+    d.timeline.list.apply(ListAction::Scroll(-180.5));
+    let before = Position::capture(&d.timeline.list);
+    d.tick();
+    d.load_older();
+    d.event(Event::Viewport(Viewport {
+        size: SIZE,
+        scale: 1.,
+    }));
+    let after = Position::capture(&d.timeline.list);
+    assert_eq!((after.leading, after.inset), (before.leading, before.inset));
+    assert!(d.timeline.cards.len() <= 10);
+    d.press(NamedKey::F3);
+    assert_eq!(d.flow.rooms[&id].newer, 1);
+    assert_eq!(Position::capture(&d.timeline.list).leading, before.leading);
+    let jump = d.timeline.top.entity(&["jump"]).unwrap();
+    d.button(jump);
+    assert_eq!(d.flow.rooms[&id].newer, 0);
+    d.press(NamedKey::F3);
+    assert!(d.timeline.end());
+    assert_eq!(d.timeline.list.selected(), Some(102));
+    d.press(NamedKey::ArrowUp);
+    assert_eq!(d.timeline.list.selected(), Some(101));
+    assert_eq!(d.flow.focus, Focus::History);
+}
+
+#[test]
+fn drafts_follow_conversations_and_filters_restore_partial_rows() {
+    let mut d = Driver::new(WIDE);
+    d.list.apply(ListAction::Select(42));
+    d.list.apply(ListAction::Scroll(19.25));
+    d.paint();
+    let before = Position::capture(&d.list);
+    d.press(NamedKey::Enter);
+    d.press(NamedKey::Tab);
+    d.event(Event::Commit("Work only".into()));
+    d.ctrl("3");
+    assert_eq!(d.count, 1);
+    assert_eq!(d.list.selected(), Some(42));
+    d.ctrl("2");
+    d.ctrl("1");
+    assert_eq!(d.list.selected(), Some(42));
+    let after = Position::capture(&d.list);
+    assert_eq!((after.leading, after.inset), (before.leading, before.inset));
+    d.open(3);
+    d.paint();
+    assert_eq!(d.timeline.field.editor().text(), "");
+    d.press(NamedKey::Tab);
+    d.ctrl("z");
+    assert_eq!(d.timeline.field.editor().text(), "");
+    d.open(42);
+    d.paint();
+    assert_eq!(d.timeline.field.editor().text(), "Work only");
+    assert_eq!(
+        d.timeline.field.focused(&d.ui),
+        d.flow.focus == Focus::Composer
+    );
+}
+
+#[test]
+fn unresolved_delivery_requires_user_check_and_cannot_duplicate() {
+    let mut d = Driver::new(SIZE);
+    d.press(NamedKey::Enter);
+    let id = d.flow.active.unwrap();
+    d.press(NamedKey::F8);
+    d.event(Event::Commit("Check first".into()));
+    d.press(NamedKey::Enter);
+    d.tick();
+    d.tick();
+    assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Review);
+    d.press(NamedKey::F2);
+    d.press(NamedKey::F2);
+    d.tick();
+    assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Review);
+    let check = d.timeline.bar.entity(&["action"]).unwrap();
+    d.button(check);
+    d.tick();
+    assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Confirmed);
+    assert_eq!(
+        d.timeline
+            .items
+            .iter()
+            .filter(|c| c.body == "Check first")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn restart_restores_cursor_draft_and_receipt_without_resending() {
+    for size in [SIZE, WIDE] {
+        let path = std::env::temp_dir().join(format!(
+            "uvvy-fixture-{}-{}.json",
+            std::process::id(),
+            size.width
+        ));
+        let mut d = Driver::new(size);
+        d.state_path = Some(path.clone());
+        d.press(NamedKey::ArrowDown);
+        d.press(NamedKey::Enter);
+        let id = d.flow.active.unwrap();
+        d.event(Event::Commit("Once only".into()));
+        d.press(NamedKey::Enter);
+        d.tick();
+        d.press(NamedKey::F2);
+        d.event(Event::Commit("Another thought".into()));
+        d.timeline.list.apply(ListAction::Scroll(-189.75));
+        let before = Position::capture(&d.timeline.list);
+        d.event(Event::CloseRequested);
+        drop(d);
+        let mut app = Inbox::new().unwrap();
+        app.resize(size);
+        app.state_path = Some(path.clone());
+        app.read_profile().unwrap();
+        let mut restored = Driver {
+            window: Window::new(app, || {}),
+            clipboard: MemoryClipboard::default(),
+            now: Duration::ZERO,
+        };
+        restored.event(Event::Viewport(Viewport { size, scale: 1. }));
+        restored.event(Event::Focus(true));
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(restored.flow.active, Some(id));
+        assert_eq!(restored.flow.focus, Focus::Composer);
+        assert!(restored.timeline.field.focused(&restored.ui));
+        assert_eq!(restored.timeline.field.editor().text(), "Another thought");
+        let after = Position::capture(&restored.timeline.list);
+        assert_eq!((after.leading, after.inset), (before.leading, before.inset));
+        restored.press(NamedKey::F2);
+        restored.tick();
+        assert_eq!(
+            restored.flow.rooms[&id].sends[0].status,
+            Delivery::Confirmed
+        );
+        assert_eq!(
+            restored
+                .accounts
+                .store
+                .room(id)
+                .unwrap()
+                .messages
+                .values()
+                .filter(|m| m.body.summary() == "Once only")
+                .count(),
+            1
+        );
+        restored.press(NamedKey::F3);
+        assert_eq!(restored.accounts.store.room(id).unwrap().messages.len(), 28);
+    }
+}
+
+#[test]
+fn matrix_badges_are_distinct_without_color_and_restricted_rooms_block_writes() {
+    let mut d = Driver::new(WIDE);
+    d.monochrome();
+    d.paint();
+    assert_eq!(d.chats[&2].account.tint, d.chats[&3].account.tint);
+    for (key, badge) in [(2, "M"), (3, "C")] {
+        let disc = d.cards[&key].entity(&["account"]).unwrap();
+        let label = d.ui.world.children(disc).next().unwrap();
+        assert_eq!(d.ui.world.resolve(label, Label::TEXT).unwrap().value, badge);
+    }
+    assert_ne!(d.chats[&2].account.badge, d.chats[&3].account.badge);
+    assert_ne!(d.chats[&2].source(), d.chats[&3].source());
+    for key in [4, 6] {
+        d.open(key);
+        d.paint();
+        d.press(NamedKey::Tab);
+        d.event(Event::Commit("Ignored".into()));
+        d.press(NamedKey::Enter);
+        let state = &d.flow.rooms[&d.chats[&key].target];
+        assert!(state.draft.is_empty() && state.sends.is_empty());
+    }
+}
+
+#[cfg(feature = "dev")]
+#[test]
+fn reload_while_composing_preserves_draft_session_and_one_delivery() {
+    use host::reload::Snapshot;
+    let mut d = Driver::new(WIDE);
+    d.press(NamedKey::Enter);
+    d.event(Event::Commit("Sent once".into()));
+    d.press(NamedKey::Enter);
+    d.event(Event::Commit("Keep this draft".into()));
+    d.tick();
+    let id = d.flow.active.unwrap();
+    let key = d.timeline.list.selected().unwrap();
+    let original = d.timeline.cards[&key].entity(&["body"]).unwrap();
+    let mut dev = d.development().unwrap();
+    let mut snapshot = Snapshot::read(1, dev.paths());
+    snapshot.files[4].1 = Ok(include_str!("../ui/message.syna")
+        .replace("#ecf1fc", "#ffae55")
+        .into());
+    dev.apply_snapshot(&mut d, snapshot);
+    d.paint();
+    assert_eq!(d.timeline.cards[&key].entity(&["body"]), Some(original));
+    assert_eq!(
+        d.ui.world
+            .resolve(original, TextStyle::COLOR)
+            .unwrap()
+            .value,
+        0xffae55ff
+    );
+    let mut bad = Snapshot::read(2, dev.paths());
+    bad.files[4].1 = Ok(include_str!("../ui/message.syna")
+        .replace("message.body", "message.invalid")
+        .into());
+    dev.apply_snapshot(&mut d, bad);
+    d.paint();
+    assert_eq!(d.timeline.list.selected(), Some(key));
+    assert_eq!(
+        d.ui.world
+            .resolve(original, TextStyle::COLOR)
+            .unwrap()
+            .value,
+        0xffae55ff
+    );
+    d.timeline.list.apply(ListAction::First);
+    d.paint();
+    assert!(!d.ui.world.contains(original));
+    d.timeline.list.apply(ListAction::Last);
+    d.tick();
+    let recycled = d.timeline.cards[&key].entity(&["body"]).unwrap();
+    assert_eq!(
+        d.ui.world
+            .resolve(recycled, TextStyle::COLOR)
+            .unwrap()
+            .value,
+        0xffae55ff
+    );
+    assert_eq!(d.timeline.field.editor().text(), "Keep this draft");
+    assert_eq!(d.flow.active, Some(id));
+    assert_eq!(d.flow.rooms[&id].sends.len(), 1);
+    assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Confirmed);
+    assert!(!d.window.pending());
+}
+
+#[test]
+fn queued_reply_keeps_its_destination_while_a_second_account_is_active() {
+    for (from, to) in [(1, 3), (3, 1), (2, 3), (3, 2)] {
+        let mut d = Driver::new(WIDE);
+        d.open(from);
+        d.paint();
+        let origin = d.chats[&from].target;
+        let other = d.chats[&to].target;
+        d.press(NamedKey::F2);
+        d.press(NamedKey::Enter);
+        d.event(Event::Commit("Keep destination".into()));
+        d.press(NamedKey::Enter);
+        d.tick();
+        assert_eq!(d.flow.rooms[&origin].sends[0].status, Delivery::Local);
+        d.press(NamedKey::F2);
+        d.open(to);
+        d.paint();
+        d.event(Event::Commit("Private draft".into()));
+        d.tick();
+        d.tick();
+        assert_eq!(d.flow.rooms[&origin].sends[0].status, Delivery::Confirmed);
+        assert!(d.flow.rooms[&other].sends.is_empty());
+        assert_eq!(d.timeline.field.editor().text(), "Private draft");
+        assert_eq!(
+            d.accounts
+                .store
+                .room(origin)
+                .unwrap()
+                .messages
+                .values()
+                .filter(|m| m.body.summary() == "Keep destination" && m.reply_to.is_some())
+                .count(),
+            1
+        );
+    }
+}

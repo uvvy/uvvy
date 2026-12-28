@@ -242,7 +242,7 @@ pub fn mixed(seed: u64) -> Result<String, String> {
     )?;
     let reply = Reply {
         target: t,
-        parent: 10,
+        parent: Some(10),
         text: "See you there".into(),
     };
     let selected = Reply {
@@ -341,7 +341,7 @@ pub fn mixed(seed: u64) -> Result<String, String> {
             replacement.as_mut(),
             Reply {
                 target,
-                parent: 10,
+                parent: Some(10),
                 text: "Still here".into(),
             },
         )

@@ -1,0 +1,7 @@
+absolute {
+    caption key="back" text="‹ Chats" style.color="#84e6ce" style.font-size=14 absolute.left=16 absolute.top=15 absolute.width=65 absolute.height=24
+    caption key="name" text=room.name style.color="#f2f4ff" style.font-size=18 absolute.left=89 absolute.top=12 absolute.right=94 absolute.height=25
+    caption key="search" text=room.search style.color="#84e6ce" style.font-size=14 absolute.right=13 absolute.top=15 absolute.width=61 absolute.height=24
+    caption key="info" text=room.info style.color="#b9c9de" style.font-size=13 absolute.left=16 absolute.top=49 absolute.right=108 absolute.height=21
+    caption key="jump" text=room.jump style.color="#84e6ce" style.font-size=13 absolute.right=11 absolute.top=49 absolute.width=91 absolute.height=21
+}
