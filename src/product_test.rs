@@ -511,3 +511,83 @@ fn queued_reply_keeps_its_destination_while_a_second_account_is_active() {
         );
     }
 }
+
+#[test]
+fn combined_search_accepts_ime_and_escape_keeps_draft_and_scroll() {
+    let mut d = Driver::new(WIDE);
+    d.press(NamedKey::Enter);
+    d.press(NamedKey::Tab);
+    d.event(Event::Commit("draft".into()));
+    assert_eq!(d.timeline.field.editor().text(), "draft");
+    let before = Position::capture(&d.timeline.list);
+    d.ctrl("k");
+    assert!(d.finder.open());
+    d.event(Event::Preedit("仮".into(), Some((0, 0))));
+    assert_eq!(d.search_field().unwrap().editor().text(), "");
+    d.event(Event::Commit("#plans".into()));
+    assert_eq!(d.search_field().unwrap().editor().text(), "#plans");
+    d.capture("search");
+    d.press(NamedKey::ArrowDown);
+    d.press(NamedKey::Escape);
+    assert!(!d.finder.open());
+    assert_eq!(d.timeline.field.editor().text(), "draft");
+    assert_eq!(d.flow.focus, Focus::Composer);
+    assert_eq!(before.selected, d.timeline.list.selected());
+    d.ctrl("k");
+    d.event(Event::Commit("from:Iris #plans".into()));
+    d.press(NamedKey::Enter);
+    assert!(!d.finder.open());
+    assert!(
+        d.timeline
+            .items
+            .iter()
+            .any(|c| Some(c.key) == d.timeline.list.selected()
+                && c.author == "Iris"
+                && c.body.contains("#plans"))
+    );
+}
+
+#[test]
+fn combined_keyboard_and_accessibility_reach_beyond_five_results() {
+    let mut d = Driver::new(WIDE);
+    d.ctrl("k");
+    for _ in 0..5 {
+        d.press(NamedKey::ArrowDown);
+    }
+    let list = &d.finder.panel.as_ref().unwrap().list;
+    let sixth = list.selected().unwrap();
+    assert_eq!(list.rows().nth(5).unwrap().0, sixth);
+    let owner = list.root.0;
+    d.access_click(owner, NodeId(u128::from(sixth + 1)));
+    assert_eq!(d.flow.active, Some(d.chats[&6].target));
+}
+
+#[test]
+fn narrow_search_can_label_save_and_reopen_from_keyboard() {
+    let mut d = Driver::new(Size {
+        width: 360.,
+        height: 550.,
+    });
+    d.ctrl("k");
+    d.event(Event::Commit("Field notes".into()));
+    d.ctrl("b");
+    d.event(Event::Commit("weekend".into()));
+    d.press(NamedKey::Enter);
+    assert_eq!(d.finder.labels(d.chats[&1].target, None), "weekend");
+    d.ctrl("l");
+    d.event(Event::Commit("tag:weekend".into()));
+    d.ctrl("s");
+    d.event(Event::Commit("Planning".into()));
+    d.press(NamedKey::Enter);
+    d.ctrl("l");
+    d.press(NamedKey::Tab);
+    d.capture("collections");
+    for _ in 0..13 {
+        d.press(NamedKey::ArrowDown);
+    }
+    d.press(NamedKey::Enter);
+    d.press(NamedKey::Enter);
+    assert_eq!(d.search_field().unwrap().editor().text(), "tag:weekend");
+    d.press(NamedKey::Enter);
+    assert_eq!(d.flow.active, Some(d.chats[&1].target));
+}

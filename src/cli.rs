@@ -1,11 +1,24 @@
 pub enum Mode {
     Desktop,
+    #[cfg(feature = "live")]
+    Live,
     Headless,
     Replay(u64),
     Bench(u64, u64),
 }
 
 pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Mode, String> {
+    let mut args = args.by_ref().peekable();
+    if args.peek().is_some_and(|s| s == "--live") {
+        args.next();
+        if args.next().is_some() {
+            return Err("Use --live alone".into());
+        }
+        #[cfg(feature = "live")]
+        return Ok(Mode::Live);
+        #[cfg(not(feature = "live"))]
+        return Err("Build with --features live to enable accounts".into());
+    }
     let mut headless = false;
     let mut replay = false;
     let mut bench = false;

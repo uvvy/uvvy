@@ -3,7 +3,7 @@ use syna::{a11y, edit::Edit};
 use workflow::Search;
 
 impl Inbox {
-    fn writable(&self) -> bool {
+    pub(crate) fn writable(&self) -> bool {
         self.flow
             .active
             .and_then(|id| self.accounts.store.room(id))
@@ -25,6 +25,9 @@ impl Inbox {
     }
 
     pub fn sync_focus(&mut self) -> bool {
+        if let Some(p) = self.finder.panel.as_ref() {
+            return !p.field.focused(&self.ui) && p.field.focus(&mut self.ui);
+        }
         let entity = match self.flow.focus {
             Focus::Inbox => self.list.root.0,
             Focus::History => self.timeline.list.root.0,
@@ -69,7 +72,9 @@ impl Inbox {
             focus: self.flow.focus,
             ..Default::default()
         });
-        self.load_older();
+        if !self.connected_mode() {
+            self.load_older();
+        }
         self.timeline.field.set_text(&mut self.ui, "");
         self.timeline.field.set_name(tr!("Find in conversation"));
         self.focus(Focus::Search);
@@ -103,7 +108,13 @@ impl Inbox {
                 return;
             }
             search.query = text.to_owned();
-            search.update(&self.timeline.items);
+            search.update(
+                &self.timeline.items,
+                self.accounts.store.room(id).unwrap(),
+                &self.chats[&self.accounts.rows[&id]],
+                &self.flow.rooms[&id],
+                &self.finder,
+            );
             if let Some(&key) = search.hits.first() {
                 self.timeline.list.apply(ListAction::Select(key));
             } else {
@@ -126,11 +137,15 @@ impl Inbox {
             }
         };
         if self.left_visible() {
+            if self.connected_mode() {
+                add(&self.header, "inbox", "Manage accounts");
+            }
             for (key, label) in [
                 ("all", "All chats"),
                 ("unread", "Unread chats"),
                 ("drafts", "Drafts"),
                 ("filter", "Filter chats"),
+                ("discover", "Search all collections"),
             ] {
                 add(&self.header, key, label);
             }
@@ -157,7 +172,7 @@ impl Inbox {
                     "Jump to latest"
                 },
             );
-            if self.writable() || search {
+            if self.writable() || search || self.connected_mode() {
                 add(&self.timeline.bar, "action", "Reply");
                 add(
                     &self.timeline.bar,
@@ -171,6 +186,13 @@ impl Inbox {
 
     fn click(&mut self, key: &str) {
         match key {
+            #[cfg(feature = "live")]
+            "inbox" => {
+                if let Some(live) = &mut self.live {
+                    live.open = true;
+                }
+            }
+            "discover" => self.show_search(search::Scope::All),
             "all" => self.folder(0),
             "unread" => self.folder(1),
             "drafts" => self.folder(2),
@@ -286,6 +308,15 @@ impl Inbox {
             && shortcut
         {
             match letter.to_lowercase().as_str() {
+                "k" | "f" if letter.eq_ignore_ascii_case("k") || self.flow.active.is_none() => {
+                    self.show_search(search::Scope::All);
+                    return;
+                }
+                "l" if self.flow.search.is_some() => {
+                    self.timeline.field.set_text(&mut self.ui, "");
+                    self.edited();
+                    return;
+                }
                 "f" if self.flow.active.is_some() => {
                     self.find();
                     return;
@@ -358,6 +389,10 @@ impl Inbox {
                 _ => {}
             }
         }
+        if self.flow.search.is_some() && key == Key::Named(Enter) && mods.shift && !repeat {
+            self.find_next(true);
+            return;
+        }
         if repeat && key == Key::Named(Enter) {
             return;
         }
@@ -401,6 +436,29 @@ impl Inbox {
     }
 
     pub fn interact(&mut self, event: Event, host: &mut HostContext<'_>) {
+        #[cfg(feature = "live")]
+        if (!self.finder.open()
+            || self.live.as_ref().is_some_and(|l| l.open)
+            || matches!(event, Event::Closing | Event::CloseRequested))
+            && self.live_event(&event, host)
+        {
+            host.request_redraw();
+            return;
+        }
+        if self.finder.open()
+            && !matches!(
+                event,
+                Event::Viewport(_)
+                    | Event::Focus(_)
+                    | Event::Presented(_)
+                    | Event::Occluded(_)
+                    | Event::Closing
+                    | Event::CloseRequested
+            )
+        {
+            self.search_input(event, host);
+            return;
+        }
         match event {
             Event::Viewport(v) => {
                 self.resize(v.size);
@@ -488,6 +546,17 @@ impl Inbox {
     }
 
     pub fn provide(&self, window: &mut a11y::Window) {
+        #[cfg(feature = "live")]
+        if let Some(live) = &self.live
+            && live.open
+        {
+            live.provide(&self.ui, window);
+            return;
+        }
+        if self.finder.open() {
+            self.finder.provide(&self.ui, window);
+            return;
+        }
         let mut trees = vec![];
         if self.left_visible() {
             let state = self.list.semantics(|key| {

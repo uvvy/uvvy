@@ -116,8 +116,7 @@ impl Reading {
             .filter_map(|s| Some((s.receipt?, s)))
             .collect();
         let mut cards: Vec<_> = room
-            .messages
-            .values()
+            .ordered()
             .map(|message| {
                 let mine = by_id.get(&message.id);
                 let text = message.body.summary();
@@ -151,9 +150,10 @@ impl Reading {
             })
             .collect();
         for send in &self.sends {
-            if send
-                .receipt
-                .is_some_and(|id| room.messages.contains_key(&id))
+            if send.status == Delivery::Confirmed
+                || send
+                    .receipt
+                    .is_some_and(|id| room.messages.contains_key(&id))
             {
                 continue;
             }
@@ -201,23 +201,38 @@ pub struct Search {
 }
 
 impl Search {
-    pub fn update(&mut self, cards: &[Card]) {
-        let query = self.query.trim().to_lowercase();
+    pub fn update(
+        &mut self,
+        cards: &[Card],
+        room: &Room,
+        chat: &crate::model::Chat,
+        reading: &Reading,
+        finder: &crate::search::Finder,
+    ) {
+        let query = crate::search::query::Query::new(&self.query);
         self.index = 0;
-        self.hits = cards
-            .iter()
-            .filter(|card| {
-                let text = card.body.to_lowercase();
-                if query.starts_with('#') {
-                    text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '#')
-                        .any(|word| word == query)
-                } else {
-                    !query.is_empty() && text.contains(&query)
-                }
-            })
-            .map(|card| card.key)
-            .rev()
-            .collect()
+        self.hits.clear();
+        if self.query.trim().is_empty() {
+            return;
+        }
+        for card in cards.iter().rev() {
+            let message = reading
+                .native(card.key)
+                .and_then(|id| room.messages.get(&id));
+            let tags = message.map_or("", |m| finder.labels(chat.target, Some(m)));
+            let fields = message.map_or_else(
+                || crate::search::query::Fields {
+                    sender: &card.author,
+                    account: chat.account.label,
+                    media: "text",
+                    ..Default::default()
+                },
+                |m| crate::search::message_fields(m, chat.account.label, tags),
+            );
+            if query.matches(&[&card.body, &card.author, tags], fields) {
+                self.hits.push(card.key);
+            }
+        }
     }
     pub fn step(&mut self, back: bool) -> Option<u64> {
         let n = self.hits.len();

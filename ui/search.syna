@@ -1,0 +1,11 @@
+absolute {
+    chip key="scope" text=find.scope style.color="#85e5ce" style.background="#1c4449" style.font-size=14 absolute.left=14 absolute.top=13 absolute.width=130 absolute.height=32
+    chip key="sources" text=find.sources style.color="#d4e4fa" style.background="#2b405b" style.font-size=14 absolute.left=151 absolute.top=13 absolute.width=97 absolute.height=32
+    chip key="close" text=find.close style.color="#bbcae0" style.background="#29384e" style.font-size=14 absolute.right=14 absolute.top=13 absolute.width=70 absolute.height=32
+    chip key="clear" text="Clear" style.color="#85e5ce" style.background="#203247" style.font-size=14 absolute.right=14 absolute.top=54 absolute.width=70 absolute.height=38
+    caption key="status" text=find.status style.color="#bdcde4" style.font-size=13 absolute.left=16 absolute.right=14 absolute.top=100 absolute.height=38
+    chip key="save" text=find.save style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=14 absolute.top=140 absolute.width=77 absolute.height=30
+    chip key="label" text=find.label style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=98 absolute.top=140 absolute.width=72 absolute.height=30
+    chip key="manage" text=find.manage style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=177 absolute.top=140 absolute.width=83 absolute.height=30
+    chip key="more" text=find.more style.color="#0e3036" style.background="#82e4ca" style.font-size=13 absolute.right=14 absolute.top=140 absolute.width=72 absolute.height=30
+}

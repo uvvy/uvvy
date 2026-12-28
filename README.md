@@ -1,11 +1,23 @@
 # Uvvy
 
-The desktop prototype combines 1,000 conversations from one Telegram
+By default the desktop prototype combines 1,000 conversations from one Telegram
 and two Matrix fixture accounts. No credentials or live protocol libraries are required.
-Open a chat, search its history and send a fixture reply. All activity stays
+Open a chat, search its history and send a fixture reply. Fixture activity stays
 local. No login, network connection or real message delivery is involved.
 
 ## Run
+
+For the connected Linux desktop, run the following command from this checkout.
+
+```sh
+just run
+```
+
+The first run downloads and builds dependencies. See
+[connected mode](#connected-mode-on-linux--experimental) for prerequisites
+and account setup. To use the fixture desktop instead, follow the steps below.
+
+### Fixture desktop
 
 Use Rust 2024 with a recent stable toolchain. This checkout expects its
 [sibling Syna checkout](../syna) at `../syna`, including the workspace's
@@ -20,6 +32,158 @@ cargo run --locked -- --headless
 The desktop uses Syna's winit and wgpu host. The last command writes
 `inbox.png` with the CPU renderer without opening a window. On Windows,
 set `$env:SYNA_DEV = "1"` before running the development build in PowerShell.
+
+## Connected mode on Linux · experimental
+
+The [account panel](ui/accounts.syna) and both [protocol adapters](src/live)
+are opt-in. The normal desktop, replay, headless and benchmark modes stay
+on fixtures even when the adapters are compiled in.
+
+The [Justfile](Justfile) targets Linux x86_64. Start with a recent Rust
+toolchain, the sibling Syna checkout, `just`, Bash, curl, unzip, pkg-config
+and D-Bus development headers. Account storage uses an unlocked desktop
+Secret Service collection.
+
+On first use the recipes download TDLib 1.8.61, verify the pinned SHA-256
+digest and extract it under `target/native/`. On Ubuntu 26.04, missing
+LLVM C++ runtimes are downloaded with APT and unpacked there too. No
+system packages are installed. The recipes set the build and library
+paths for you and use the checkout's `target/` directory. Clearing
+`target/` triggers a fresh setup on the next run.
+
+| Command | Purpose |
+|---|---|
+| `just run` | Build, restore saved accounts and open the inbox. |
+| `just build` | Build the same binary without opening a window. |
+| `just test` | Run all local tests, including the loopback server. |
+| `just clippy` | Check all targets with both adapters enabled. |
+
+Tests use an in-memory Matrix client on loopback, TDLib before account
+initialization and synthetic UI events. They avoid the desktop keyring.
+Live reads and writes await separate testing with dedicated accounts.
+Adding or restoring an account contacts its service. Sends, edits,
+deletions, read receipts and joining a room affect that account.
+
+### Telegram
+
+Telegram requires a registered application's ID and hash before either
+QR or phone sign-in. These values identify the client. They are shared
+across Telegram slots and separate from your personal login.
+
+For a development checkout, open [API development tools](https://my.telegram.org)
+and follow [Telegram’s application registration instructions](https://core.telegram.org/api/obtaining_api_id).
+Export `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in your shell or copy
+[.env.example](.env.example) to `.env` next to the Justfile, uncomment the
+two lines and replace the placeholders. Keep that file private. The
+Justfile loads it automatically and shell exports take precedence.
+
+Run `just run` and choose **QR code**. On a signed-in phone open
+**Telegram → Settings → Devices → Link Desktop Device** and scan the
+rotating code. **Phone number** is also available. A saved session
+reopens automatically. Secret chats are excluded.
+
+For a build that includes the pair, set both values and run
+`UVVY_EMBED_TELEGRAM=1 just build`. Anyone with the binary or build
+artifacts can recover embedded values. The default build reads only
+the runtime environment. When overriding an embedded pair, supply both
+values together. Never include personal passwords or session tokens.
+
+### Matrix
+
+Select a Matrix slot with the arrows and choose **Add / restore**.
+Enter your Matrix ID, for example `@alice:matrix.org`, or the server
+name or HTTPS homeserver URL. Choose a sign-in method supported by that
+server. **Password** stays in Uvvy. **Single sign-on** and **Browser**
+open the default browser via `xdg-open`. The latter uses OAuth dynamic
+registration and needs `UVVY_CLIENT_URI` set to the HTTPS application
+homepage. F10 accepts a recovery key. F11 requests verification from
+another trusted device using the three decimal codes.
+
+### Account controls
+
+Each `just run` checks all four slots in the background. Uvvy opens
+the combined inbox as accounts reconnect. If none can reconnect, the
+account picker opens. Use F9 to check a specific slot for errors.
+Keep the same Linux user, unlocked keyring and data directory across
+runs. Telegram also needs its application ID and hash on each run.
+
+Closing the window or disconnecting keeps the login for next time.
+Signing out or receiving a session revocation from the service removes
+that slot’s saved login. A connection error leaves it intact.
+
+- Press F9 or click Accounts to manage two slots per protocol. Use the
+  arrows to select a slot. Type or paste with Ctrl+V. Enter continues
+  and Escape cancels a prompt. F6 disconnects the selected account
+  while keeping the saved session. Sign out requires confirmation.
+- Choose Join on an invitation. Ctrl+E edits your selected text. Ctrl+D
+  asks before deleting your selected message. Latest sends a read receipt.
+  An ambiguous send stays under review. Check refreshes the timeline
+  without sending a second copy.
+
+Secret Service stores the SDK database passphrases and Matrix session
+data. The SDKs use separate private directories under
+`$XDG_DATA_HOME/uvvy/sessions` (default `~/.local/share/uvvy/sessions`).
+Sign-out removes the keyring entry. The old SDK directories can remain on
+disk. Connected mode skips fixture profiles and development reloads.
+Drafts and reading positions are currently in memory for the active session.
+Never put account secrets in arguments, environment variables or source files.
+
+## Search and organization
+
+Click **Search** or press **Ctrl+K**. The first list combines loaded chats
+and matching messages from every account. Use **All results ▾** or Tab
+to choose a collection. Open a chat first for **This chat**, **Members**,
+**Admins** or **Banned**. Blocked people belong to an account.
+
+| Control | Effect |
+|---|---|
+| ↑, ↓, Page Up, Page Down | Navigate the full list, including results beyond the fifth. |
+| Enter or click a row | Open a conversation, jump to a message, select a scope or apply a choice. |
+| Escape | Back out of a menu or return to the previous selection and draft. |
+| Clear or Ctrl+L | Clear the field. |
+| Filters or Ctrl+P | Insert a filter. Type its value if needed. |
+| Sources or Ctrl+G | Choose an account for a lookup, a retry or the next page. |
+| Save or Ctrl+S | Name the current local filter. Reuse a name to replace it. |
+| Label or Ctrl+B | Edit the selected chat or message’s personal labels. Separate labels with spaces. |
+| ★ | Toggle a favorite in the media collections. |
+
+Try `from:Iris #plans` in a fixture conversation. Hashtags match whole
+tokens, so `#plan` misses `#plans`. Matching uses Unicode normalization and
+case folding. Combine free text with filters, quoting values that contain
+spaces. Dates use UTC.
+
+| Search for | Examples |
+|---|---|
+| Chats | `account:matrix/1 is:unread`, `is:pinned`, `is:muted`, `is:archived`, `is:draft`, `folder:"Field notes"` |
+| Messages | `date:2026-12-28`, `before:2027-01-01`, `after:2026-06-30`, `thread:98`, `type:photo`, `tag:weekend` |
+| People | `@handle`, `role:admin`, `role:banned`, `role:blocked` |
+| Media | `pack:weekend`, `is:recent`, `is:favorite`, `coffee` |
+
+Typing searches loaded data only. **Sources** explains the destination
+before a request. Selecting a source runs one lookup. Repeat for another
+account or another available page. Matrix offers people lookup in its user
+directory. All Matrix message matching stays local, including encrypted
+rooms. **Older** in **This chat** requests earlier history. Use Ctrl+F
+inside a chat to step between matches with Enter and Shift+Enter.
+
+Telegram offers chat, contact and message lookup. Member, admin, banned
+and blocked lists are filtered locally after fetching. Permissions and
+service limits can leave results incomplete. Sticker and GIF hits are
+metadata previews. Selecting an emoji inserts it into a writable draft.
+
+Under **Folders**, choose **Sources** and select a Telegram account to
+load its ordered folders. Highlight a folder and choose **Manage** to
+rename it, move it up or change whether it includes the open chat.
+Create a folder with the open chat as its first member. These actions
+change the Telegram account. Matrix Spaces and room tags are read-only.
+
+**Saved filters** reopens a named query locally. Use **Remove** to forget
+it. Labels and saved filters stay on this device. The live desktop stores
+them and media preferences in `$XDG_DATA_HOME/uvvy/organization.json`
+(default `~/.local/share/uvvy/organization.json`). The file is private
+to the Unix user and unencrypted. It contains explicitly saved query
+text, labels and opaque identifiers. Sign-out leaves the file in place.
+Fixture preferences persist beside `UVVY_FIXTURE_STATE` when configured.
 
 ## Read and reply
 
@@ -114,6 +278,9 @@ and check the new rows. All five files are checked before applying a batch. A sy
 view active and prints a diagnostic. The regular build uses generated
 descriptions without development watchers.
 
+The [search panel](ui/search.syna) and [result card](ui/search-hit.syna)
+are compiled when you build Uvvy. Restart after changing them.
+
 Chat rows grow from 72 to 94 pixels for drafts. Message height depends on
 wrapped text, a quote and a fixture attachment. Keep geometry changes in
 sync with [timeline measurement](src/timeline.rs). The example postcard
@@ -127,7 +294,7 @@ comes from Syna’s list-window demo. [View bindings](src/view.rs) consume
 cargo test --locked
 cargo test --locked --features dev
 cargo test --locked --features dev product_test
-cargo clippy --locked --all-targets --all-features -- -D warnings
+cargo clippy --locked --all-targets --features dev -- -D warnings
 cargo fmt --check
 ```
 

@@ -15,6 +15,7 @@ impl Inbox {
     }
 
     pub fn open(&mut self, row: u64) {
+        self.finder.jump = None;
         self.remember();
         self.pressed = None;
         self.selecting = false;
@@ -26,8 +27,14 @@ impl Inbox {
         self.flow.active = Some(target);
         self.flow.focus = Focus::History;
         self.resize(self.size);
+        let connected = self.connected_mode();
+        #[cfg(feature = "live")]
+        if let Some(live) = &mut self.live {
+            live.command(target.session, live::Request::Open(target.local));
+        }
         let room = self.accounts.store.room_mut(target).unwrap();
-        if room.access != domain::Access::Invited && !room.messages.contains_key(&75) {
+        if !connected && room.access != domain::Access::Invited && !room.messages.contains_key(&75)
+        {
             for message in fixtures::history(75, 100) {
                 room.merge(message);
             }
@@ -35,8 +42,8 @@ impl Inbox {
         let state = self.flow.rooms.entry(target).or_default();
         if state.position.is_none() && room.unread > 0 {
             state.unread = room
-                .messages
-                .keys()
+                .ordered()
+                .map(|message| &message.id)
                 .rev()
                 .nth(room.unread as usize - 1)
                 .copied();
@@ -65,6 +72,7 @@ impl Inbox {
         self.pressed = None;
         self.selecting = false;
         self.flow.search = None;
+        self.finder.jump = None;
         self.flow.active = None;
         self.timeline.field.set_text(&mut self.ui, "");
         self.timeline.reset(&mut self.ui);
@@ -74,6 +82,15 @@ impl Inbox {
 
     pub fn load_older(&mut self) {
         let Some(id) = self.flow.active else { return };
+        #[cfg(feature = "live")]
+        if let Some(live) = &mut self.live {
+            if live.more.get(&id) == Some(&true)
+                && live.command(id.session, live::Request::Older(id.local))
+            {
+                live.more.insert(id, false);
+            }
+            return;
+        }
         let room = self.accounts.store.room(id).unwrap();
         if room.access == domain::Access::Invited || room.page_generation != 0 {
             return;
@@ -98,6 +115,10 @@ impl Inbox {
         let state = self.flow.rooms.get_mut(&id).unwrap();
         state.newer = 0;
         state.unread = None;
+        #[cfg(feature = "live")]
+        if let Some(live) = &mut self.live {
+            live.command(id.session, live::Request::Read(id.local));
+        }
         self.accounts.store.room_mut(id).unwrap().unread = 0;
         self.sync_card(id);
         self.refresh_thread();
@@ -129,6 +150,10 @@ impl Inbox {
         if self.accounts.store.room(id).unwrap().access != domain::Access::Member {
             return;
         }
+        #[cfg(feature = "live")]
+        if self.save_live_edit(id) {
+            return;
+        }
         if self.flow.rooms.get_mut(&id).unwrap().queue().is_none() {
             return;
         }
@@ -140,6 +165,10 @@ impl Inbox {
     }
 
     pub fn action(&mut self) {
+        #[cfg(feature = "live")]
+        if self.live_action() {
+            return;
+        }
         let Some(id) = self.flow.active else { return };
         if self.flow.search.is_some() {
             self.find_next(true);
@@ -247,6 +276,11 @@ impl Inbox {
     }
 
     pub fn schedule(&mut self, host: &mut HostContext<'_>) {
+        #[cfg(feature = "live")]
+        if self.live.is_some() {
+            self.flush_live();
+            return;
+        }
         if self.next_tick.is_some_and(|time| time <= host.now) {
             self.next_tick = None;
             self.advance();
@@ -366,6 +400,9 @@ impl Inbox {
     }
 
     pub fn save_profile(&mut self) -> Result<(), String> {
+        if self.connected_mode() {
+            return Ok(());
+        }
         let Some(path) = self.state_path.clone() else {
             return Ok(());
         };

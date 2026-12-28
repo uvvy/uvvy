@@ -1,12 +1,16 @@
+#![cfg_attr(feature = "live", recursion_limit = "256")]
 mod cache_bench;
 mod cli;
 mod domain;
 mod fixtures;
 mod interaction;
+#[cfg(feature = "live")]
+mod live;
 mod model;
 #[cfg(test)]
 mod product_test;
 mod replay;
+mod search;
 mod session;
 mod timeline;
 mod view;
@@ -60,8 +64,17 @@ fn fonts() -> Text {
     Text::new([Arc::<[u8]>::from(dejavu::sans::regular())], 1024 * 1024).unwrap()
 }
 
+enum Mail {
+    SettingsSaved(bool),
+    Fixture(Packet),
+    #[cfg(feature = "live")]
+    Live(domain::Session, Box<live::Notice>),
+}
+
 struct Inbox {
-    #[cfg(feature = "dev")]
+    #[cfg(feature = "live")]
+    live: Option<live::Live>,
+    finder: search::Finder,
     root: Container,
     left: Container,
     timeline: Timeline,
@@ -76,7 +89,7 @@ struct Inbox {
     extractor: Extractor,
     size: Size,
     accounts: fixtures::Accounts,
-    address: Option<Messenger<Packet>>,
+    address: Option<Messenger<Mail>>,
     chats: BTreeMap<u64, model::Chat>,
     query: String,
     count: usize,
@@ -128,7 +141,9 @@ impl Inbox {
         let (accounts, chats) = fixtures::Accounts::mixed();
         list.replace(chats.keys().map(|&key| (key, ROW)));
         let mut app = Self {
-            #[cfg(feature = "dev")]
+            #[cfg(feature = "live")]
+            live: None,
+            finder: search::Finder::default(),
             root: shell,
             left: root,
             timeline,
@@ -158,6 +173,17 @@ impl Inbox {
         };
         app.resize(SIZE);
         Ok(app)
+    }
+
+    fn connected_mode(&self) -> bool {
+        #[cfg(feature = "live")]
+        {
+            self.live.is_some()
+        }
+        #[cfg(not(feature = "live"))]
+        {
+            false
+        }
     }
 
     fn split(&self) -> bool {
@@ -213,7 +239,9 @@ impl Inbox {
     }
 
     fn rebuild(&mut self, query_changed: bool) {
-        let term = self.query.to_lowercase();
+        let query = search::query::Query::new(&self.query);
+        let term = self.query.trim();
+        self.finder.invalidate();
         let keys: Vec<_> = self
             .chats
             .values()
@@ -223,14 +251,37 @@ impl Inbox {
                 _ => true,
             })
             .filter(|chat| {
-                [
-                    chat.name.as_str(),
-                    chat.account.label,
-                    chat.preview.as_str(),
-                    chat.draft.as_str(),
-                ]
-                .iter()
-                .any(|field| field.to_lowercase().contains(&term))
+                if term.is_empty() {
+                    return true;
+                }
+                let empty = search::Metadata::default();
+                let meta = self.finder.metadata.get(&chat.target).unwrap_or(&empty);
+                let groups = meta.groups.join(" ");
+                let tags = self.finder.labels(chat.target, None);
+                let flags = format!(
+                    "{} {} {}",
+                    meta.flags,
+                    if chat.unread > 0 { "unread" } else { "" },
+                    if chat.draft.is_empty() { "" } else { "draft" }
+                );
+                query.matches(
+                    &[
+                        &chat.name,
+                        chat.account.label,
+                        &chat.preview,
+                        &chat.draft,
+                        &meta.handle,
+                        &groups,
+                        tags,
+                    ],
+                    search::query::Fields {
+                        account: chat.account.label,
+                        flags: &flags,
+                        tags,
+                        folder: &groups,
+                        ..Default::default()
+                    },
+                )
             })
             .map(|chat| {
                 (
@@ -246,6 +297,14 @@ impl Inbox {
         if !term.is_empty() && self.before_filter.is_none() {
             self.before_filter = self.list.selected().map(|key| (key, self.list.offset()));
         }
+        #[cfg(feature = "live")]
+        let keys = if let Some(live) = &self.live {
+            let mut rows = keys;
+            rows.sort_by_key(|(key, _)| std::cmp::Reverse(live.rank(*key)));
+            rows
+        } else {
+            keys
+        };
         self.count = keys.len();
         self.list.replace(keys);
         self.dirty = true;
@@ -326,6 +385,9 @@ impl Inbox {
     }
 
     fn simulate(&mut self, key: NamedKey) {
+        if self.connected_mode() {
+            return;
+        }
         let Some(row) = self.destination() else {
             return;
         };
@@ -362,7 +424,7 @@ impl Inbox {
         // A fixture producer is already on the owner thread. If the
         // mailbox is full, the per-session sequencer can stage it directly.
         if let Some(address) = &self.address {
-            if let Err(SendError::Full(event)) = address.send(event) {
+            if let Err(SendError::Full(Mail::Fixture(event))) = address.send(Mail::Fixture(event)) {
                 self.receive(event)
             }
         } else {
@@ -371,17 +433,37 @@ impl Inbox {
     }
 
     fn draw(&mut self, now: Duration) -> host::Frame {
+        #[cfg(feature = "live")]
+        if self.finder.open() && self.live.as_ref().is_some_and(|live| live.open) {
+            self.close_search();
+        }
         self.chrome();
+        let connected = self.connected_mode();
         let ui = &mut self.ui;
         let selected = self.list.selected();
         if self.dirty || self.shown != selected {
-            let source =
-                selected.map_or_else(|| "No matches".into(), |key| self.chats[&key].source());
+            let source = match selected {
+                Some(key) => self.chats[&key].source(),
+                #[cfg(feature = "live")]
+                None if self.live.as_ref().is_some_and(live::Live::restoring) => {
+                    "Restoring accounts…".into()
+                }
+                None if connected && self.query.is_empty() && self.flow.folder == 0 => {
+                    "No chats yet".into()
+                }
+                None => "No matches".into(),
+            };
             self.header
                 .reconcile_with(
                     ui,
                     &self.heading,
-                    &view::header(&source, &self.query, self.count, self.flow.folder),
+                    &view::header(
+                        &source,
+                        &self.query,
+                        self.count,
+                        self.flow.folder,
+                        connected,
+                    ),
                 )
                 .unwrap();
             self.dirty = false;
@@ -428,6 +510,12 @@ impl Inbox {
                 self.flow.focus == Focus::History || self.flow.focus == Focus::Search,
             );
         }
+        #[cfg(feature = "live")]
+        if let Some(live) = &mut self.live {
+            live.draw(ui, &mut frame, self.size);
+        }
+        self.draw_search(&mut frame);
+        let ui = &mut self.ui;
         let stats = ui
             .update_frame(
                 Rect {
@@ -472,16 +560,25 @@ impl Inbox {
     }
 }
 
-impl Handler<Packet, HostContext<'_>> for Inbox {
-    fn handle(&mut self, packet: Packet, host: &mut HostContext<'_>) {
-        self.receive(packet);
+impl Handler<Mail, HostContext<'_>> for Inbox {
+    fn handle(&mut self, mail: Mail, host: &mut HostContext<'_>) {
+        match mail {
+            Mail::Fixture(packet) => self.receive(packet),
+            Mail::SettingsSaved(ok) => self.finder.save_failed = !ok,
+            #[cfg(feature = "live")]
+            Mail::Live(session, notice) => self.notice(session, *notice),
+        }
+        self.finder.invalidate();
         host.request_redraw();
     }
 }
 
 impl Application for Inbox {
-    type Message = Packet;
-    fn started(&mut self, address: Messenger<Packet>, _: &mut HostContext<'_>) {
+    type Message = Mail;
+    fn started(&mut self, address: Messenger<Mail>, _: &mut HostContext<'_>) {
+        self.finder.start_writer(address.clone());
+        #[cfg(feature = "live")]
+        self.restore_accounts(&address);
         self.address = Some(address);
     }
     fn ui(&self) -> &Ui {
@@ -503,12 +600,19 @@ impl Application for Inbox {
         if self.sync_focus() {
             host.request_redraw();
         }
-        host.set_ime_area(self.timeline.field.caret(&self.ui));
+        host.set_ime_area(
+            self.search_field()
+                .unwrap_or(&self.timeline.field)
+                .caret(&self.ui),
+        );
         out
     }
 
     #[cfg(feature = "dev")]
     fn development(&self) -> Option<host::Development<Self>> {
+        if self.connected_mode() {
+            return None;
+        }
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut dev = host::Development::new(self.root.0, |app: &mut Self| &mut app.ui);
         for path in [
@@ -575,14 +679,46 @@ fn main() -> Result<(), String> {
             syna::render::cpu_frame(app.extractor.scene(), SIZE.width as u16, SIZE.height as u16);
         return std::fs::write("inbox.png", pixels.into_png().unwrap()).map_err(|e| e.to_string());
     }
-    app.restore_profile()?;
+    #[cfg(feature = "live")]
+    if matches!(mode, cli::Mode::Live) {
+        if !cfg!(target_os = "linux") {
+            return Err("Live mode requires the Linux Secret Service backend".into());
+        }
+        app.enable_live()?;
+    }
+    if !app.connected_mode() {
+        app.restore_profile()?;
+    }
+    let book_path = if app.connected_mode() {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".local/share"))
+            })
+            .map(|dir| dir.join("uvvy/organization.json"))
+    } else {
+        app.state_path
+            .as_ref()
+            .map(|p| p.with_added_extension("organization.json"))
+    };
+    if let Some(path) = book_path {
+        app.finder.book =
+            search::Book::load(path).map_err(|e| format!("Cannot load local settings: {e}"))?;
+    }
     if std::env::var_os("UVVY_MONO_BADGES").is_some() {
         app.monochrome();
     }
+    let online = app.connected_mode();
     syna_host_winit::run(
         app,
         syna_host_winit::Options {
-            title: "Uvvy".into(),
+            title: if online {
+                "Uvvy · Accounts F9"
+            } else {
+                "Uvvy"
+            }
+            .into(),
             size: DESKTOP,
             minimum: Size {
                 width: 360.,

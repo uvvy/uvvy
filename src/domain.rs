@@ -58,6 +58,14 @@ impl Body {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Message {
     pub sender: String,
+    #[serde(default)]
+    pub timestamp: i64,
+    #[serde(default)]
+    pub media: String,
+    #[serde(default)]
+    pub native: String,
+    #[serde(default)]
+    pub own: bool,
     pub has_photo: bool,
     pub id: u64,
     pub revision: u64,
@@ -71,6 +79,10 @@ impl Message {
         Self {
             id,
             sender: String::new(),
+            timestamp: 0,
+            media: String::new(),
+            native: String::new(),
+            own: false,
             has_photo: false,
             revision: 1,
             body: Body::Text(text.into()),
@@ -86,10 +98,19 @@ pub struct Room {
     pub access: Access,
     pub unread: u32,
     pub messages: BTreeMap<u64, Message>,
+    // SDK timeline order is independent of the interned identifiers.
+    pub order: Vec<u64>,
     pub page_generation: u64,
 }
 
 impl Room {
+    pub fn ordered(&self) -> Box<dyn DoubleEndedIterator<Item = &Message> + '_> {
+        if self.order.is_empty() {
+            Box::new(self.messages.values())
+        } else {
+            Box::new(self.order.iter().filter_map(|key| self.messages.get(key)))
+        }
+    }
     pub fn merge(&mut self, message: Message) {
         if let Some(old) = self.messages.get(&message.id)
             && (old.body == Body::Redacted || old.revision >= message.revision)
@@ -102,9 +123,7 @@ impl Room {
         if self.access == Access::Invited {
             return "Invitation to join";
         }
-        self.messages
-            .last_key_value()
-            .map_or("", |(_, m)| m.body.summary())
+        self.ordered().next_back().map_or("", |m| m.body.summary())
     }
 }
 

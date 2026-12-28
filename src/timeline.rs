@@ -232,7 +232,13 @@ impl Inbox {
             let items = self.flow.rooms[&target].project(room);
             if let Some(search) = &mut self.flow.search {
                 let selected = search.hits.get(search.index).copied();
-                search.update(&items);
+                search.update(
+                    &items,
+                    room,
+                    &self.chats[&self.accounts.rows[&target]],
+                    &self.flow.rooms[&target],
+                    &self.finder,
+                );
                 search.index = search
                     .hits
                     .iter()
@@ -312,6 +318,24 @@ impl Inbox {
         };
         let mut submit = if can_post { "Send" } else { "" };
         let mut search = "Find";
+        #[cfg(feature = "live")]
+        if let Some(live) = &self.live {
+            if room.access == domain::Access::Invited {
+                action = "Join";
+            }
+            if live
+                .editing
+                .as_ref()
+                .is_some_and(|(id, _, _)| *id == target)
+            {
+                action = "Cancel";
+                submit = "Save";
+                hint = "Editing message".into();
+            }
+            if live.more.get(&target) == Some(&false) {
+                info = "Loaded history".into();
+            }
+        }
         if let Some(find) = &self.flow.search {
             info = if find.hits.is_empty() {
                 "No matches".into()
@@ -322,7 +346,7 @@ impl Inbox {
             jump = "Next ›".into();
             action = "Previous";
             submit = "Next";
-            hint = "Search this conversation · try #plans".into();
+            hint = "Loaded history · Ctrl+L clears · Shift+Enter goes back".into();
         }
         let title = view::labels(
             "room",

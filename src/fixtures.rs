@@ -136,6 +136,7 @@ pub fn room(name: &str, preview: &str, unread: u32) -> Room {
         unread,
         messages: [(10, Message::text(10, preview))].into(),
         page_generation: 0,
+        order: Vec::new(),
     }
 }
 
@@ -351,6 +352,7 @@ pub fn history(first: u64, end: u64) -> Vec<Message> {
     (first..end)
         .map(|id| {
             let mut m = Message::text(id, lines[id as usize % lines.len()]);
+            m.timestamp = 1_798_329_600 + id as i64 * 60;
             m.sender = if id.is_multiple_of(2) { "Iris" } else { "Sam" }.into();
             if id == 93 {
                 m.has_photo = true;

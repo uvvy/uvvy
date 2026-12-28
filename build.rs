@@ -1,8 +1,22 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(embed_telegram)");
+    println!("cargo:rerun-if-env-changed=UVVY_EMBED_TELEGRAM");
+    if env::var("UVVY_EMBED_TELEGRAM").as_deref() == Ok("1") {
+        println!("cargo:rustc-cfg=embed_telegram");
+    }
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    for name in ["chat-card", "header", "conversation", "composer", "message"] {
+    for name in [
+        "chat-card",
+        "header",
+        "conversation",
+        "composer",
+        "message",
+        "accounts",
+        "search",
+        "search-hit",
+    ] {
         let path = format!("ui/{name}.syna");
         println!("cargo:rerun-if-changed={path}");
         let source = fs::read_to_string(&path).unwrap();

@@ -18,7 +18,7 @@ pub const CARD: &str = "ui/chat-card.syna";
 pub const HEADER: &str = "ui/header.syna";
 
 // Native leaf components. The descriptor supplies colors, text, size and placement.
-struct Ink<const DISC: bool> {
+pub(crate) struct Ink<const DISC: bool> {
     root: Entity,
     label: LabelHandle,
 }
@@ -108,7 +108,7 @@ impl<const DISC: bool> Instance for Ink<DISC> {
 }
 
 // A rounded action with the hit area and label centered in the same slot.
-struct Chip(Ink<true>);
+pub(crate) struct Chip(Ink<true>);
 
 impl ComponentContract for Chip {
     fn describe() -> Descriptor {
@@ -183,6 +183,7 @@ pub fn registry(card: bool) -> Arc<Registry<()>> {
         r.outputs(
             "inbox",
             &[
+                ("title", Type::Text),
                 ("source", Type::Text),
                 ("filter", Type::Text),
                 ("total", Type::Text),
@@ -221,7 +222,7 @@ pub fn card(chat: &Chat) -> Model {
     }
 }
 
-pub fn header(source: &str, query: &str, count: usize, folder: usize) -> Model {
+pub fn header(source: &str, query: &str, count: usize, folder: usize, connected: bool) -> Model {
     let filter = if query.is_empty() {
         "Type to filter chats".into()
     } else {
@@ -229,6 +230,10 @@ pub fn header(source: &str, query: &str, count: usize, folder: usize) -> Model {
     };
     Model {
         values: [
+            (
+                "inbox.title".into(),
+                Expr::Text(if connected { "Accounts" } else { "Inbox" }.into()),
+            ),
             ("inbox.all".into(), Expr::Bool(folder == 0)),
             ("inbox.unread".into(), Expr::Bool(folder == 1)),
             ("inbox.drafts".into(), Expr::Bool(folder == 2)),
@@ -263,7 +268,7 @@ pub fn validate(doc: &Document, is_card: bool) -> Result<(), String> {
         chats[0].draft = "A draft".into();
         vec![card(&chats[0]), card(&chats[2])]
     } else {
-        vec![header("", "", 0, 0)]
+        vec![header("", "", 0, 0, false)]
     };
     for model in samples {
         registry
@@ -320,7 +325,7 @@ pub fn thread_registry(path: &str) -> Arc<Registry<()>> {
     Arc::new(r)
 }
 
-pub fn labels(group: &str, values: [(&str, String); 4]) -> Model {
+pub fn labels<const N: usize>(group: &str, values: [(&str, String); N]) -> Model {
     Model {
         values: values
             .into_iter()

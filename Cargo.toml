@@ -8,9 +8,28 @@ edition = "2024"
 publish = false
 
 [features]
+live = [
+    "dep:qrcodegen", "dep:axum", "dep:futures-util", "dep:keyring", "dep:matrix-sdk", "dep:matrix-sdk-ui",
+    "dep:tdlib-rs", "dep:tokio", "dep:url", "dep:uuid", "dep:zeroize",
+]
 dev = ["syna/reload", "syna-host-winit/reload", "syna-declarative/reload"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+emojis = "0.9"
+unicode-normalization = "0.1"
+blake3 = "1"
+qrcodegen = { version = "1.8", optional = true }
+axum = { version = "0.8.9", optional = true }
+futures-util = { version = "0.3", optional = true }
+keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"], optional = true }
+matrix-sdk = { version = "=0.21.0", features = ["sso-login"], optional = true }
+matrix-sdk-ui = { version = "=0.21.0", optional = true }
+tdlib-rs = { version = "=1.4.0", features = ["local-tdlib"], optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"], optional = true }
+url = { version = "2", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
+zeroize = { version = "1", optional = true }
 dejavu = "2.37.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
