@@ -529,7 +529,11 @@ impl Inbox {
             return;
         }
         let state = self.flow.rooms.get_mut(&target).unwrap();
-        let Some(id) = self.timeline.list.selected().and_then(|k| state.native(k)) else {
+        let Some(id) = self
+            .timeline
+            .selected_message()
+            .and_then(|k| state.native(k))
+        else {
             return;
         };
         let Some(message) = self

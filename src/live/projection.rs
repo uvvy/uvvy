@@ -12,7 +12,47 @@ impl Inbox {
         if link.cancel.is_none() && !matches!(event, Notice::End(_) | Notice::Vacant) {
             return;
         }
+        let current_photo = self
+            .gallery
+            .current
+            .filter(|(target, _)| self.flow.active == Some(*target) && target.session == session);
         match event {
+            Notice::Photo(PhotoTarget::Inline { id, serial }, result) => {
+                if self
+                    .flow
+                    .active
+                    .is_some_and(|target| target.session == session)
+                    && self.timeline.previews.finish(id, serial, result)
+                {
+                    self.timeline.dirty = true;
+                }
+            }
+            Notice::Download(PhotoTarget::Inline { .. }, ..) => {}
+            Notice::Photo(PhotoTarget::Viewer(token), result) => {
+                if let Some((_, id)) = current_photo
+                    && self.gallery.generation == token
+                {
+                    match result {
+                        Ok(bitmap) => {
+                            self.timeline.previews.cache_viewer_image(id, &bitmap);
+                            self.timeline.dirty = true;
+                            self.gallery.pixels = Some(bitmap);
+                            self.gallery.status.clear();
+                        }
+                        Err(error) => self.gallery.status = error.into(),
+                    }
+                }
+            }
+            Notice::Download(PhotoTarget::Viewer(token), received, total) => {
+                if current_photo.is_some() && self.gallery.generation == token {
+                    self.gallery.status =
+                        if let Some(percent) = received.saturating_mul(100).checked_div(total) {
+                            format!("Downloading {}% · Esc to cancel", percent.min(100))
+                        } else {
+                            format!("Downloading {} KiB · Esc to cancel", received / 1024)
+                        };
+                }
+            }
             Notice::Namespace(name) => {
                 self.finder.namespaces.insert(session, name);
             }
@@ -80,6 +120,10 @@ impl Inbox {
                 } else {
                     "Connected"
                 };
+                if online && self.flow.active.is_some_and(|id| id.session == session) {
+                    self.timeline.previews.failed.clear();
+                    self.timeline.dirty = true;
+                }
                 for chat in self
                     .chats
                     .values_mut()
@@ -115,6 +159,13 @@ impl Inbox {
                         .unwrap_or(0);
                     live.open = true;
                 }
+                if self
+                    .forward
+                    .as_ref()
+                    .is_some_and(|f| f.from.session == session)
+                {
+                    self.forward = None;
+                }
                 self.remove_live(session, &BTreeSet::new());
                 self.accounts.remove(session);
                 self.finder.forget(session);
@@ -134,7 +185,35 @@ impl Inbox {
                 let first = room.order.is_empty();
                 let follow = self.timeline.end() && self.flow.search.is_none();
                 room.order = messages.iter().map(|m| m.id).collect();
-                room.messages = messages.into_iter().map(|m| (m.id, m)).collect();
+                let previous = std::mem::replace(
+                    &mut room.messages,
+                    messages.into_iter().map(|m| (m.id, m)).collect(),
+                );
+                // Matrix can edit an event in place without changing its local revision.
+                let unchanged = |key: &u64| {
+                    previous
+                        .get(key)
+                        .zip(room.messages.get(key))
+                        .is_some_and(|(a, b)| {
+                            a.body == b.body
+                                && a.media == b.media
+                                && a.has_photo == b.has_photo
+                                && a.media_id == b.media_id
+                                && a.album == b.album
+                                && a.revision == b.revision
+                                && a.native == b.native
+                        })
+                };
+                if let Some(state) = self.flow.rooms.get_mut(&id) {
+                    state.revealed.retain(|key, _| unchanged(key));
+                }
+                if self.flow.active == Some(id) {
+                    self.timeline.previews.retain(unchanged);
+                    self.timeline.dirty = true;
+                    if current_photo.is_some_and(|(_, key)| !unchanged(&key)) {
+                        self.gallery.close();
+                    }
+                }
                 let appended = old.is_some()
                     && room.order.last().copied() != old
                     && room.order.iter().any(|k| Some(*k) == old);
@@ -164,9 +243,11 @@ impl Inbox {
                     }
                     self.refresh_thread();
                     if first && self.flow.search.is_none() {
-                        self.timeline
-                            .list
-                            .apply(unread.map_or(ListAction::Last, ListAction::Select));
+                        if let Some(key) = unread {
+                            self.timeline.select_message(key);
+                        } else {
+                            self.timeline.list.apply(ListAction::Last);
+                        }
                     } else if appended && follow {
                         self.timeline.list.apply(ListAction::Last);
                     }

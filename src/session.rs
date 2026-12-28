@@ -21,6 +21,12 @@ impl Inbox {
         self.selecting = false;
         self.flow.search = None;
         let target = self.chats[&row].target;
+        if let Some(fwd) = self.forward.as_mut() {
+            if fwd.from.session != target.session {
+                return;
+            }
+            fwd.to = Some(target);
+        }
         if self.flow.active != Some(target) {
             self.timeline.reset(&mut self.ui);
         }
@@ -57,8 +63,13 @@ impl Inbox {
         if let Some(pos) = pos {
             pos.restore(&mut self.timeline.list);
         } else if let Some(key) = first {
-            self.timeline.list.apply(ListAction::Select(key));
-            if let Some(y) = self.timeline.list.row_top(key) {
+            self.timeline.select_message(key);
+            if let Some(y) = self
+                .timeline
+                .list
+                .selected()
+                .and_then(|row| self.timeline.list.row_top(row))
+            {
                 self.timeline.list.apply(ListAction::Scroll(y));
             }
         } else {
@@ -68,6 +79,7 @@ impl Inbox {
     }
 
     pub fn close_thread(&mut self) {
+        self.gallery.close();
         self.remember();
         self.pressed = None;
         self.selecting = false;
@@ -203,8 +215,7 @@ impl Inbox {
             } else {
                 state.reply = self
                     .timeline
-                    .list
-                    .selected()
+                    .selected_message()
                     .and_then(|key| state.native(key));
             }
         }
@@ -216,9 +227,6 @@ impl Inbox {
     pub fn advance(&mut self) {
         let mut packets = Vec::new();
         for (&id, state) in &mut self.flow.rooms {
-            if self.flow.active == Some(id) {
-                state.media_loaded = true;
-            }
             let online = !self.chats[&self.accounts.rows[&id]].offline;
             for send in &mut state.sends {
                 match send.status {
@@ -286,12 +294,11 @@ impl Inbox {
             self.advance();
         }
         let pending = self.flow.rooms.iter().any(|(id, state)| {
-            (self.flow.active == Some(*id) && !state.media_loaded)
-                || state.sends.iter().any(|send| {
-                    send.status == Delivery::Pending
-                        || (matches!(send.status, Delivery::Local | Delivery::Uncertain)
-                            && !self.chats[&self.accounts.rows[id]].offline)
-                })
+            state.sends.iter().any(|send| {
+                send.status == Delivery::Pending
+                    || (matches!(send.status, Delivery::Local | Delivery::Uncertain)
+                        && !self.chats[&self.accounts.rows[id]].offline)
+            })
         });
         if pending {
             let at = *self

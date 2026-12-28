@@ -354,6 +354,47 @@ pub fn history(first: u64, end: u64) -> Vec<Message> {
             let mut m = Message::text(id, lines[id as usize % lines.len()]);
             m.timestamp = 1_798_329_600 + id as i64 * 60;
             m.sender = if id.is_multiple_of(2) { "Iris" } else { "Sam" }.into();
+            if id == 94 {
+                m.body = crate::rich::Rich::markdown(
+                    "**Route update** · Meet at the *north* entrance. Bring `map.gpx`.",
+                );
+            }
+            if id == 95 {
+                use crate::rich::{Choice, Poll};
+                m.media = "poll".into();
+                m.body = Body::Poll(Box::new(Poll {
+                    question: "When should we set off?".into(),
+                    choices: ["08:00", "09:00", "10:00"]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, text)| Choice {
+                            id: i.to_string(),
+                            text: text.into(),
+                            votes: Some([2, 4, 1][i]),
+                            chosen: false,
+                        })
+                        .collect(),
+                    closed: false,
+                    limit: 1,
+                }));
+            }
+            if id == 99 {
+                m.reactions.push(crate::rich::Reaction {
+                    emoji: "👍".into(),
+                    count: 2,
+                    mine: false,
+                });
+            }
+            if id == 92 || id == 93 {
+                m.has_photo = true;
+                m.album = 2;
+                m.dimensions = Some((480, 128));
+                m.sender = "Iris".into();
+                m.media = "photo".into();
+            }
+            if id == 92 {
+                m.body = Body::Text("Elevation profile · North ridge".into());
+            }
             if id == 93 {
                 m.has_photo = true;
                 m.body = Body::Text("The view from the ridge yesterday.".into());

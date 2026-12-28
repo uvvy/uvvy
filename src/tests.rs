@@ -192,3 +192,67 @@ fn filtered_list_tracks_changed_previews_and_empty_accounts() {
     assert_eq!(app.count, 0);
     assert!(app.cards.is_empty());
 }
+
+#[test]
+#[ignore = "requires Ubuntu fonts-noto-color-emoji"]
+fn desktop_inbox_and_message_share_color_fonts() {
+    let now = std::time::Instant::now();
+    let stack = desktop_fonts();
+    eprintln!(
+        "{} faces, {} bytes, {:?}",
+        stack.len(),
+        stack.iter().map(|face| face.len()).sum::<usize>(),
+        now.elapsed()
+    );
+    let mut app = Inbox::with_fonts(&stack).unwrap();
+    let title = "Клуб 🦀 👩‍💻";
+    app.chats.get_mut(&1).unwrap().name = title.into();
+    frame(&mut app);
+    let name = app.cards[&1].entity(&["name"]).unwrap();
+    let p = app
+        .ui
+        .layout
+        .label(name)
+        .unwrap()
+        .paragraph
+        .as_ref()
+        .unwrap();
+    assert_eq!(p.missing, 0);
+    assert!(
+        p.lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .any(|run| run.font != 0 && run.ink.is_some())
+    );
+    let start = std::time::Instant::now();
+    for _ in 0..10 {
+        app.list.apply(ListAction::Scroll(ROW.into()));
+        frame(&mut app);
+    }
+    eprintln!("10 warm scrolls {:?}", start.elapsed());
+    app.open(1);
+    let id = app.flow.active.unwrap();
+    let msg = domain::Message::text(9999, title);
+    app.accounts.store.room_mut(id).unwrap().merge(msg);
+    app.refresh_thread();
+    app.timeline.list.apply(ListAction::Last);
+    app.timeline.field.set_text(&mut app.ui, title);
+    frame(&mut app);
+    let body = app.timeline.cards[&9999].entity(&["body"]).unwrap();
+    let p = app
+        .ui
+        .layout
+        .label(body)
+        .unwrap()
+        .paragraph
+        .as_ref()
+        .unwrap();
+    assert_eq!(p.missing, 0);
+    assert!(
+        p.lines
+            .iter()
+            .flat_map(|l| &l.runs)
+            .any(|run| run.font != 0)
+    );
+    assert_eq!(app.timeline.field.editor().text(), title);
+}

@@ -78,7 +78,8 @@ pub struct Reading {
     pub position: Option<Position>,
     pub unread: Option<u64>,
     pub newer: u32,
-    pub media_loaded: bool,
+    #[serde(skip)]
+    pub revealed: BTreeMap<u64, u64>,
     #[serde(skip)]
     pub fail_next: bool,
     #[serde(skip)]
@@ -119,7 +120,11 @@ impl Reading {
             .ordered()
             .map(|message| {
                 let mine = by_id.get(&message.id);
-                let text = message.body.summary();
+                let display = crate::rich::Presentation::project(
+                    &message.body,
+                    self.revealed.get(&message.id) == Some(&message.revision),
+                    &message.reactions,
+                );
                 let name = if mine.is_some() {
                     "You"
                 } else if message.sender.is_empty() {
@@ -127,10 +132,24 @@ impl Reading {
                 } else {
                     &message.sender
                 };
-                let body = text
-                    .strip_prefix(name)
-                    .and_then(|rest| rest.strip_prefix(" · "))
-                    .unwrap_or(text);
+                let body = if message.media == "photo"
+                    && matches!(&message.body, crate::domain::Body::Media(label) if label=="Photo")
+                    && message.reactions.is_empty()
+                {
+                    String::new()
+                } else if matches!(message.body, crate::domain::Body::Text(_))
+                    && display.actions.is_empty()
+                    && message.timestamp == 0
+                {
+                    display
+                        .text
+                        .strip_prefix(name)
+                        .and_then(|rest| rest.strip_prefix(" · "))
+                        .unwrap_or(&display.text)
+                        .to_owned()
+                } else {
+                    display.text
+                };
                 let sub =
                     mine.map(|s| s.status.label())
                         .unwrap_or(if self.unread == Some(message.id) {
@@ -141,11 +160,34 @@ impl Reading {
                 let key = mine.map_or(message.id, |s| s.key);
                 Card {
                     key,
-                    body: body.into(),
+                    tiles: if message.is_photo() {
+                        vec![crate::inline::Tile {
+                            id: message.id,
+                            key,
+                            album: message.album,
+                            dimensions: message.dimensions,
+                            caption: 0..body.len(),
+                        }]
+                    } else {
+                        vec![]
+                    },
+                    body,
+                    spans: display.spans,
+                    actions: display.actions,
                     author: name.into(),
-                    detail: sub.into(),
+                    detail: if message.timestamp > 0 {
+                        let time = chrono::DateTime::from_timestamp(message.timestamp, 0)
+                            .map(|t| t.format("%H:%M UTC").to_string())
+                            .unwrap_or_default();
+                        if sub.is_empty() {
+                            time
+                        } else {
+                            format!("{sub} · {time}")
+                        }
+                    } else {
+                        sub.into()
+                    },
                     reply: quote(room, message.reply_to),
-                    media: message.has_photo && self.media_loaded,
                 }
             })
             .collect();
@@ -160,10 +202,12 @@ impl Reading {
             cards.push(Card {
                 key: send.key,
                 body: send.text.clone(),
+                spans: vec![],
+                actions: vec![],
                 author: "You".into(),
                 detail: send.status.label().into(),
                 reply: quote(room, send.parent),
-                media: false,
+                tiles: vec![],
             });
         }
         cards
@@ -175,10 +219,7 @@ pub fn quote(room: &Room, parent: Option<u64>) -> String {
         return String::new();
     };
     let line = message.body.summary().lines().next().unwrap_or_default();
-    let mut chars = line.chars();
-    let excerpt: String = chars.by_ref().take(44).collect();
-    let ellipsis = if chars.next().is_some() { "…" } else { "" };
-    format!("↳ {excerpt}{ellipsis}")
+    format!("↳ {}", crate::rich::excerpt(line, 44))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -187,8 +228,10 @@ pub struct Card {
     pub author: String,
     pub detail: String,
     pub body: String,
+    pub spans: Vec<crate::rich::Span>,
+    pub actions: Vec<(std::ops::Range<usize>, crate::rich::Action)>,
     pub reply: String,
-    pub media: bool,
+    pub tiles: Vec<crate::inline::Tile>,
 }
 
 #[derive(Default)]

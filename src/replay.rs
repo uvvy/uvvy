@@ -11,7 +11,7 @@ use syna::messaging::{Handler, Looper, SendError};
 enum Event {
     Attach(Session),
     Remove(Session),
-    Deliver(Packet),
+    Deliver(Box<Packet>),
 }
 
 #[derive(Default)]
@@ -33,7 +33,7 @@ impl Trace {
                 self.store.streams.remove(id);
             }
             Event::Deliver(packet) => {
-                self.store.receive(packet.clone());
+                self.store.receive((**packet).clone());
             }
         }
         self.log.push(event);
@@ -124,7 +124,7 @@ impl Trace {
 }
 impl Handler<Packet> for Trace {
     fn handle(&mut self, packet: Packet, _: &mut ()) {
-        self.record(Event::Deliver(packet))
+        self.record(Event::Deliver(Box::new(packet)))
     }
 }
 

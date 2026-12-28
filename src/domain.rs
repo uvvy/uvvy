@@ -29,7 +29,7 @@ pub enum Connection {
     Offline,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Access {
     Member,
     ReadOnly,
@@ -39,6 +39,10 @@ pub enum Access {
 #[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Body {
     Text(String),
+    Formatted(Box<crate::rich::Rich>),
+    Poll(Box<crate::rich::Poll>),
+    Media(String),
+    Service(String),
     Redacted,
     Encrypted,
     Unsupported,
@@ -47,7 +51,10 @@ pub enum Body {
 impl Body {
     pub fn summary(&self) -> &str {
         match self {
-            Self::Text(text) => text,
+            Self::Text(text) | Self::Media(text) | Self::Service(text) => text,
+            Self::Formatted(r) if r.hidden() => "Spoiler",
+            Self::Formatted(r) => &r.text,
+            Self::Poll(p) => &p.question,
             Self::Redacted => "Message deleted",
             Self::Encrypted => "Waiting for keys",
             Self::Unsupported => "Unsupported message",
@@ -66,6 +73,14 @@ pub struct Message {
     pub native: String,
     #[serde(default)]
     pub own: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reactions: Vec<crate::rich::Reaction>,
+    #[serde(default)]
+    pub album: i64,
+    #[serde(default)]
+    pub media_id: u64,
+    #[serde(default)]
+    pub dimensions: Option<(u32, u32)>,
     pub has_photo: bool,
     pub id: u64,
     pub revision: u64,
@@ -75,6 +90,10 @@ pub struct Message {
 }
 
 impl Message {
+    pub fn is_photo(&self) -> bool {
+        (self.has_photo || self.media == "photo")
+            && !matches!(self.body, Body::Redacted | Body::Encrypted)
+    }
     pub fn text(id: u64, text: impl Into<String>) -> Self {
         Self {
             id,
@@ -83,6 +102,10 @@ impl Message {
             media: String::new(),
             native: String::new(),
             own: false,
+            reactions: vec![],
+            album: 0,
+            media_id: 0,
+            dimensions: None,
             has_photo: false,
             revision: 1,
             body: Body::Text(text.into()),

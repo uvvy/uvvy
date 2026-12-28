@@ -298,6 +298,13 @@ mod tests {
 
     async fn homeserver(method: Method, uri: Uri) -> Response {
         let path = uri.path();
+        if path.ends_with("/thumbnail/localhost/preview") {
+            return (
+                [("content-type", "image/png")],
+                include_bytes!("../../../assets/postcard.png").as_slice(),
+            )
+                .into_response();
+        }
         let data = if path.ends_with("/versions") {
             json!({"versions":["v1.13"],"unstable_features":{"org.matrix.simplified_msc3575":true}})
         } else if path.ends_with("/login") && method == Method::GET {
@@ -311,6 +318,7 @@ mod tests {
                     {"event_id":"$member","origin_server_ts":2,"sender":"@test:localhost","state_key":"@test:localhost","type":"m.room.member","content":{"membership":"join"}}
                 ]},
                 "timeline":{"events":[
+                    {"event_id":"$image","origin_server_ts":2,"sender":"@test:localhost","type":"m.room.message","content":{"msgtype":"m.image","body":"Trail","url":"mxc://localhost/preview","info":{"w":480,"h":128,"mimetype":"image/png"}}},
                     {"event_id":"$hello","origin_server_ts":3,"sender":"@test:localhost","type":"m.room.message","content":{"msgtype":"m.text","body":"hello"}}
                 ],"limited":false,"prev_batch":"older"}
             }},"invite":{"!local:localhost":{"invite_state":{"events":[
@@ -433,7 +441,7 @@ mod tests {
                 .iter()
                 .find(|room| room.state() == RoomState::Joined)
                 .unwrap();
-            let mailbox = syna::messaging::Looper::new(16, || {});
+            let mut mailbox = syna::messaging::Looper::new(16, || {});
             let sink = Sink {
                 session: Session {
                     account: ACCOUNTS[1],
@@ -465,6 +473,54 @@ mod tests {
             };
             assert!(state.lookup(&second, sink.session, history).await.is_err());
             state.open(local, joined, &sink).await.unwrap();
+            // The loopback server only provides the thumbnail. Accidentally
+            // fetching the full image here must fail this test.
+            struct Capture(Vec<Notice>);
+            impl Handler<Mail> for Capture {
+                fn handle(&mut self, message: Mail, _: &mut ()) {
+                    if let Mail::Live(_, notice) = message {
+                        self.0.push(*notice);
+                    }
+                }
+            }
+            let mut captured = Capture(vec![]);
+            mailbox.dispatch(16, &mut captured, &mut ());
+            let image = captured
+                .0
+                .iter()
+                .find_map(|notice| match notice {
+                    Notice::History { messages, .. } => messages.iter().find(|m| m.is_photo()),
+                    _ => None,
+                })
+                .expect("image projected from Matrix timeline");
+            assert_eq!(image.dimensions, Some((480, 128)));
+            let id = image.id;
+            let generation = PhotoTarget::Inline { id, serial: 1 };
+            let (_stop, cancel) = oneshot::channel();
+            state
+                .command(
+                    &second,
+                    &sink,
+                    Request::Photo(Photo {
+                        room: local,
+                        id,
+                        generation,
+                        cancel,
+                    }),
+                )
+                .await
+                .unwrap();
+            while !mailbox.pending() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            mailbox.dispatch(16, &mut captured, &mut ());
+            let Notice::Photo(token, result) = captured.0.pop().unwrap() else {
+                panic!("missing preview")
+            };
+            assert_eq!(token, generation);
+            let bitmap = result.unwrap();
+            assert_eq!((bitmap.width, bitmap.height), (360, 96));
+
             let parent = state
                 .events
                 .intern(matrix_sdk::ruma::event_id!("$hello").to_owned());

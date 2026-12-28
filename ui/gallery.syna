@@ -1,0 +1,8 @@
+absolute {
+    caption key="counter" text=gallery.counter style.color="#a9c5e1" style.font-size=15 absolute.left=24 absolute.top=20 absolute.right=130 absolute.height=26
+    chip key="close" text="Close  ×" style.background="#243750" style.color="#ebf4ff" style.font-size=15 absolute.width=90 absolute.right=20 absolute.top=12 absolute.height=36
+    chip key="back" text="‹" style.background="#243750" style.color="#91eed5" style.font-size=22 absolute.left=16 absolute.bottom=26 absolute.width=42 absolute.height=42
+    chip key="next" text="›" style.background="#243750" style.color="#91eed5" style.font-size=22 absolute.right=16 absolute.bottom=26 absolute.width=42 absolute.height=42
+    caption key="status" text=gallery.status style.font-size=14 style.color="#91eed5" absolute.left=78 absolute.bottom=66 absolute.right=78 absolute.height=21
+    caption key="caption" text=gallery.caption style.font-size=16 style.color="#edf4ff" absolute.left=78 absolute.bottom=10 absolute.right=78 absolute.height=51
+}

@@ -1,3 +1,4 @@
+mod cards;
 mod login;
 
 use super::*;
@@ -86,15 +87,7 @@ async fn verify(client: &Client, sink: &Sink) -> Result<()> {
 }
 
 fn body(content: &TimelineItemContent) -> Body {
-    if let Some(message) = content.as_message() {
-        Body::Text(message.body().to_owned())
-    } else if content.is_redacted() {
-        Body::Redacted
-    } else if content.is_unable_to_decrypt() {
-        Body::Encrypted
-    } else {
-        Body::Unsupported
-    }
+    cards::project(content, None)
 }
 
 // Event IDs are opaque and unordered. Allocate session-local handles and
@@ -125,7 +118,31 @@ impl<T: Clone + Ord> Ids<T> {
     }
 }
 
+use matrix_sdk::ruma::events::room::{MediaSource, message::MessageType};
+
+// Only use a thumbnail for non-image attachments. Never treat a full
+// video or arbitrary file as an image when the viewer opens.
+fn preview_sources(content: &TimelineItemContent) -> Option<(MediaSource, Option<MediaSource>)> {
+    if let Some(sticker) = content.as_sticker() {
+        let s = sticker.content();
+        return Some((s.source.clone().into(), s.info.thumbnail_source.clone()));
+    }
+    let thumb = match content.as_message()?.msgtype() {
+        MessageType::Image(m) => {
+            return Some((
+                m.source.clone(),
+                m.info.as_ref().and_then(|i| i.thumbnail_source.clone()),
+            ));
+        }
+        MessageType::Video(m) => m.info.as_ref()?.thumbnail_source.clone()?,
+        MessageType::File(m) => m.info.as_ref()?.thumbnail_source.clone()?,
+        _ => return None,
+    };
+    Some((thumb.clone(), Some(thumb)))
+}
+
 struct Feed {
+    user: matrix_sdk::ruma::OwnedUserId,
     timeline: Timeline,
     more: bool,
     watcher: tokio::task::JoinHandle<()>,
@@ -301,9 +318,16 @@ impl State {
             message.native = native;
             message.timestamp = (u64::from(event.timestamp().0) / 1000) as i64;
             if let Some(content) = event.content().as_message() {
-                use matrix_sdk::ruma::events::room::message::MessageType;
                 message.media = match content.msgtype() {
-                    MessageType::Image(_) => "photo",
+                    MessageType::Image(image) => {
+                        message.dimensions = image.info.as_ref().and_then(|i| {
+                            Some((
+                                u32::try_from(u64::from(i.width?)).ok()?,
+                                u32::try_from(u64::from(i.height?)).ok()?,
+                            ))
+                        });
+                        "photo"
+                    }
                     MessageType::Audio(_) => "audio",
                     MessageType::Video(_) => "video",
                     MessageType::File(_) => "file",
@@ -311,13 +335,37 @@ impl State {
                 }
                 .into();
             }
+            if let Some((source, thumbnail)) = preview_sources(event.content()) {
+                message.has_photo = true;
+                if event.content().is_sticker() {
+                    message.media = "sticker".into();
+                }
+                // Compare sources across same-event edits without exposing URLs or keys to the UI.
+                let data = zeroize::Zeroizing::new(
+                    serde_json::to_vec(&(source, thumbnail)).map_err(|_| UNAVAILABLE)?,
+                );
+                message.media_id =
+                    u64::from_le_bytes(blake3::hash(&data).as_bytes()[..8].try_into().unwrap());
+            }
             message.own = event.is_own();
             message.sender = if message.own {
                 "You".into()
             } else {
                 event.sender().to_string()
             };
-            message.body = body(event.content());
+            message.body = cards::project(event.content(), Some(&feed.user));
+            if event.content().is_poll() {
+                message.media = "poll".into();
+            }
+            message.reactions = event
+                .reactions()
+                .iter()
+                .map(|(key, senders)| crate::rich::Reaction {
+                    emoji: key.to_string(),
+                    count: senders.len(),
+                    mine: senders.contains_key(&feed.user),
+                })
+                .collect();
             message.reply_to = event
                 .content()
                 .in_reply_to()
@@ -349,6 +397,7 @@ impl State {
                 }
             });
             let feed = slot.insert(Feed {
+                user: room.own_user_id().to_owned(),
                 timeline,
                 more: true,
                 watcher,
@@ -477,6 +526,52 @@ impl State {
                         return Err(e);
                     }
                 }
+            }
+            Request::Forward { .. } => return Err(UNAVAILABLE),
+            Request::Photo(photo) => {
+                if let Ok(id) = self.events.get(photo.id)
+                    && let Some(feed) = self.feeds.get(&photo.room)
+                {
+                    for item in feed.timeline.items().await {
+                        if let Some(event) = item.as_event()
+                            && event.event_id() == Some(id.as_ref())
+                            && let Some((source, thumbnail)) = preview_sources(event.content())
+                        {
+                            photo.matrix(sink.clone(), client.clone(), source, thumbnail);
+                            return Ok(());
+                        }
+                    }
+                }
+                sink.emit(Notice::Photo(photo.generation, Err(photo::MISSING)))
+                    .await?;
+            }
+            Request::React {
+                room: local, id, ..
+            } => {
+                self.check_encryption(&room(local)?, local).await?;
+                self.feeds
+                    .get(&local)
+                    .ok_or(UNAVAILABLE)?
+                    .timeline
+                    .toggle_reaction(&TimelineEventItemId::EventId(self.events.get(id)?), "👍")
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
+            }
+            Request::Vote {
+                room: local,
+                id,
+                answers,
+            } => {
+                use matrix_sdk::ruma::events::poll::unstable_response::UnstablePollResponseEventContent;
+                self.check_encryption(&room(local)?, local).await?;
+                let response = UnstablePollResponseEventContent::new(answers, self.events.get(id)?);
+                self.feeds
+                    .get(&local)
+                    .ok_or(UNAVAILABLE)?
+                    .timeline
+                    .send(response.into())
+                    .await
+                    .map_err(|_| UNAVAILABLE)?;
             }
             Request::Edit {
                 room: local,

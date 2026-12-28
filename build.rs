@@ -13,6 +13,7 @@ fn main() {
         "conversation",
         "composer",
         "message",
+        "gallery",
         "accounts",
         "search",
         "search-hit",

@@ -567,3 +567,317 @@ fn startup_keeps_the_inbox_visible_regardless_of_slot_completion_order() {
         assert!(app.live.as_ref().unwrap().open);
     }
 }
+
+#[test]
+fn gallery_cancel_and_slot_replacement_drop_late_pixels() {
+    let mut app = app();
+    let (session, mut rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    let mut msg = Message::text(12, "Photo");
+    msg.media = "photo".into();
+    app.notice(
+        session,
+        Notice::History {
+            local: 7,
+            messages: vec![msg],
+            more: false,
+        },
+    );
+    let target = app.flow.active.unwrap();
+    app.show_photo(target, 12);
+    let mut task = loop {
+        if let Request::Photo(photo) = rx.try_recv().unwrap() {
+            break photo;
+        }
+    };
+    assert_eq!(task.id, 12);
+    app.notice(session, Notice::Download(task.generation, 3, 6));
+    assert!(app.gallery.status.contains("50%"));
+    app.close_thread();
+    assert!(matches!(
+        task.cancel.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    app.notice(
+        session,
+        Notice::Photo(
+            task.generation,
+            Ok(app.timeline.photo.bitmap(&app.ui.world).unwrap().clone()),
+        ),
+    );
+    assert!(app.gallery.pixels.is_none());
+}
+
+#[test]
+fn same_id_edits_hide_new_spoilers_and_invalidate_old_album_pixels() {
+    use crate::rich::{Action, Mark, Rich, Span};
+    let mut app = app();
+    let (session, _rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    let history = |caption: &str| {
+        let mut msg = Message::text(12, "");
+        msg.body = Rich::body(
+            caption.into(),
+            vec![Span {
+                range: 0..caption.len(),
+                mark: Mark::Spoiler,
+            }],
+        );
+        msg.media = "photo".into();
+        msg.album = 5;
+        Notice::History {
+            local: 7,
+            messages: vec![msg],
+            more: false,
+        }
+    };
+    app.notice(session, history("old"));
+    let target = app.flow.active.unwrap();
+    app.card_action(Action::Reveal);
+    assert!(!app.flow.rooms[&target].revealed.is_empty());
+    app.show_photo(target, 12);
+    let generation = PhotoTarget::Viewer(app.gallery.generation);
+    let photo = app.timeline.photo.bitmap(&app.ui.world).unwrap().clone();
+    app.notice(session, Notice::Photo(generation, Ok(photo.clone())));
+    assert!(app.timeline.previews.images.contains_key(&12));
+    app.notice(session, history("new"));
+    assert!(app.gallery.current.is_none());
+    assert!(app.timeline.previews.images.is_empty());
+    assert!(app.flow.rooms[&target].revealed.is_empty());
+    app.notice(session, Notice::Photo(generation, Ok(photo)));
+    assert!(app.gallery.pixels.is_none());
+}
+
+#[test]
+fn poll_closing_during_vote_and_failed_reaction_keep_server_state() {
+    use crate::rich::{Action, Choice, Poll};
+    let mut app = app();
+    let (session, mut rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    let history = |closed: bool| {
+        let mut msg = Message::text(42, "");
+        msg.body = domain::Body::Poll(Box::new(Poll {
+            question: "When?".into(),
+            choices: ["Today", "Tomorrow"]
+                .into_iter()
+                .map(|name| Choice {
+                    id: name.into(),
+                    text: name.into(),
+                    chosen: false,
+                    votes: closed.then_some(3),
+                })
+                .collect(),
+            limit: 1,
+            closed,
+        }));
+        Notice::History {
+            local: 7,
+            messages: vec![msg],
+            more: false,
+        }
+    };
+    app.notice(session, history(false));
+    while rx.try_recv().is_ok() {}
+    app.card_action(Action::Vote(1));
+    assert!(
+        matches!(rx.try_recv(),Ok(Request::Vote{room:7,id:42,answers}) if answers == ["Tomorrow"])
+    );
+    app.notice(session, history(true));
+    app.notice(session, Notice::Status("Vote rejected"));
+    app.card_action(Action::Vote(0));
+    assert!(rx.try_recv().is_err());
+    let card = &app.timeline.items[0];
+    assert!(card.body.contains("Poll closed"));
+    assert!(!card.body.contains('●'));
+    app.card_action(Action::React);
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(Request::React {
+            room: 7,
+            id: 42,
+            remove: false
+        })
+    ));
+    app.notice(session, Notice::Status("Reaction failed"));
+    assert!(!app.timeline.items[0].body.contains("👍"));
+}
+
+fn inline_batch(count: u64, changed: u64) -> Notice {
+    Notice::History {
+        local: 7,
+        more: false,
+        messages: (1..=count)
+            .map(|id| {
+                let mut m = Message::text(id, format!("Caption {id}"));
+                m.media = "photo".into();
+                m.album = -123;
+                m.media_id = if id == 1 { changed } else { id };
+                m
+            })
+            .collect(),
+    }
+}
+
+fn requests(rx: &mut mpsc::Receiver<Request>) -> Vec<Photo> {
+    let mut tasks = Vec::new();
+    while let Ok(request) = rx.try_recv() {
+        if let Request::Photo(photo) = request {
+            tasks.push(photo);
+        }
+    }
+    tasks
+}
+
+#[test]
+fn visible_album_loads_without_opening_and_rejects_replaced_media() {
+    let mut app = app();
+    let (session, mut rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    app.notice(session, inline_batch(2, 1));
+    app.draw(Duration::ZERO);
+    let mut tasks = requests(&mut rx);
+    assert_eq!(tasks.iter().map(|p| p.id).collect::<Vec<_>>(), [1, 2]);
+    assert!(app.gallery.current.is_none());
+    let offset = app.timeline.list.offset();
+    let second = app.timeline.route.clone();
+    app.notice(
+        session,
+        Notice::Photo(tasks[1].generation, Ok(second.clone())),
+    );
+    app.draw(Duration::ZERO);
+    assert_eq!(app.timeline.list.offset(), offset);
+    assert!(requests(&mut rx).is_empty());
+    let image = |app: &Inbox, key: &str| {
+        let slot = app.timeline.cards[&2].entity(&[key, "pixels"]).unwrap();
+        app.ui
+            .world
+            .resolve(slot, PaintStyle::BITMAP)
+            .map(|p| p.value)
+    };
+    assert!(image(&app, "1").is_none());
+    assert_eq!(image(&app, "2").unwrap().pixels, second.pixels);
+    app.notice(session, inline_batch(2, 99));
+    assert!(
+        tasks[0]
+            .cancel
+            .try_recv()
+            .is_err_and(|e| e == oneshot::error::TryRecvError::Closed)
+    );
+    app.draw(Duration::ZERO);
+    let next = requests(&mut rx);
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].id, 1);
+    app.notice(
+        session,
+        Notice::Photo(tasks[0].generation, Ok(second.clone())),
+    );
+    app.draw(Duration::ZERO);
+    assert!(image(&app, "1").is_none());
+    let first = app.timeline.photo.bitmap(&app.ui.world).unwrap().clone();
+    app.notice(
+        session,
+        Notice::Photo(next[0].generation, Ok(first.clone())),
+    );
+    app.draw(Duration::ZERO);
+    assert_eq!(image(&app, "1").unwrap().pixels, first.pixels);
+    assert_eq!(image(&app, "2").unwrap().pixels, second.pixels);
+    assert!(app.gallery.current.is_none());
+    app.notice(session, inline_batch(2, 100));
+    app.draw(Duration::ZERO);
+    assert!(image(&app, "1").is_none());
+    assert!(image(&app, "2").is_some());
+}
+
+#[test]
+fn inline_downloads_are_bounded_and_cancelled_when_scrolled_out() {
+    let mut app = app();
+    let (session, mut rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    app.notice(session, inline_batch(6, 1));
+    app.draw(Duration::ZERO);
+    let mut initial = requests(&mut rx);
+    assert_eq!(initial.len(), 3);
+    app.notice(
+        session,
+        Notice::Photo(initial[0].generation, Err(photo::MISSING)),
+    );
+    app.draw(Duration::ZERO);
+    let mut next = requests(&mut rx);
+    assert_eq!(next.len(), 1);
+    assert!(next[0].id > 3);
+    assert!(app.timeline.previews.failed.contains_key(&initial[0].id));
+    let Notice::History { mut messages, .. } = inline_batch(6, 1) else {
+        unreachable!()
+    };
+    messages.extend((7..40).map(|id| Message::text(id, "Text")));
+    app.notice(
+        session,
+        Notice::History {
+            local: 7,
+            messages,
+            more: false,
+        },
+    );
+    app.timeline.list.apply(ListAction::Last);
+    app.draw(Duration::ZERO);
+    for task in initial[1..].iter_mut().chain(&mut next) {
+        assert!(matches!(
+            task.cancel.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+    }
+    assert!(app.timeline.previews.failed.is_empty());
+    app.timeline.list.apply(ListAction::First);
+    app.draw(Duration::ZERO);
+    let mut retry = requests(&mut rx);
+    assert_eq!(retry.len(), 3);
+    app.close_thread();
+    assert!(matches!(
+        retry[0].cancel.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    app.notice(
+        session,
+        Notice::Photo(retry[0].generation, Ok(app.timeline.route.clone())),
+    );
+    assert!(app.timeline.previews.images.is_empty());
+}
+
+#[test]
+fn album_growth_and_deletion_keep_the_reader_on_the_same_photo() {
+    let mut app = app();
+    let (session, _rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    app.notice(session, listing(1));
+    app.open(1);
+    let history = |count| {
+        let Notice::History { mut messages, .. } = inline_batch(count, 1) else {
+            unreachable!()
+        };
+        messages.extend((8..30).map(|id| Message::text(id, "Text")));
+        Notice::History {
+            local: 7,
+            messages,
+            more: false,
+        }
+    };
+    app.notice(session, history(2));
+    app.timeline.select_message(1);
+    app.timeline.list.apply(ListAction::Scroll(19.25));
+    let anchor = app.timeline.list.row_top(2).unwrap();
+    for count in [3, 2, 1] {
+        app.notice(session, history(count));
+        assert_eq!(app.timeline.list.row_top(count), Some(anchor));
+        assert_eq!(app.timeline.selected_message(), Some(1));
+    }
+}

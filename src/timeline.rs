@@ -35,9 +35,14 @@ pub struct Timeline {
     pub template: Document,
     pub dirty: bool,
     registry: Arc<Registry<()>>,
-    measure: Text,
-    photo: syna::assets::Image,
-    size: Size,
+    pub(crate) measure: Text,
+    pub selection: Option<crate::card_actions::Selection>,
+    pub copied_link: bool,
+    pub photo: syna::assets::Image,
+    pub route: syna::core::Bitmap,
+    pub previews: inline::Previews,
+    pub member: Option<u64>,
+    pub(crate) size: Size,
     top_root: Entity,
     bar_root: Entity,
 }
@@ -70,6 +75,10 @@ impl Timeline {
             screen.unmount(ui);
         }
         self.items.clear();
+        self.previews.clear();
+        self.member = None;
+        self.selection = None;
+        self.copied_link = false;
         self.list.replace([]);
         self.list.reconcile(ui, |_, _| unreachable!());
         let next = editor(ui, self.pane).unwrap();
@@ -77,7 +86,7 @@ impl Timeline {
         self.dirty = true;
     }
 
-    pub fn new(ui: &mut Ui, root: Container) -> Result<Self, String> {
+    pub fn new(ui: &mut Ui, root: Container, measure: Text) -> Result<Self, String> {
         let pane = root.child(ui, Absolute::default());
         fill(ui, pane.0, 0x101725ff);
         let top = pane.child(ui, Stack::default());
@@ -121,8 +130,13 @@ impl Timeline {
             composer,
             template,
             registry,
-            measure: fonts(),
+            selection: None,
+            copied_link: false,
+            measure,
             photo,
+            route: crate::gallery::fixture_route(),
+            previews: Default::default(),
+            member: None,
             size: Size::default(),
             dirty: true,
         })
@@ -153,28 +167,78 @@ impl Timeline {
         let width = (self.size.width - 40.).max(1.);
         let measure = &mut self.measure;
         self.list.replace(self.items.iter().map(|card| {
-            let h = measure
-                .paragraph(&card.body, 16., 1., width)
-                .size
-                .height
-                .ceil();
-            let extra = if card.media {
-                133.
-            } else if card.reply.is_empty() {
+            let h = card.shape(measure, width).0.paragraph.size.height.ceil();
+            let text_height = if card.body.is_empty() && !card.tiles.is_empty() {
                 0.
             } else {
-                22.
+                h.max(20.)
             };
-            (card.key, 48. + h.max(20.) + extra)
+            (card.key, card.body_top(width) + text_height + 14.)
         }));
         self.dirty = true;
     }
 
     pub fn project(&mut self, items: Vec<Card>) {
+        let items = inline::group(items);
         if items != self.items {
+            if let Some(sel) = &self.selection
+                && self.items.iter().find(|c| c.key == sel.key)
+                    != items.iter().find(|c| c.key == sel.key)
+            {
+                self.selection = None;
+            }
+            // The last member is the visual row key. Appending a photo
+            // or deleting that member can change the key under a reader.
+            let before = Position::capture(&self.list);
+            let replacement = |old: Option<u64>| {
+                let key = old?;
+                let row = self
+                    .items
+                    .iter()
+                    .find(|c| c.key == key && !c.tiles.is_empty())?;
+                if items.iter().any(|c| c.key == key) {
+                    return None;
+                }
+                items
+                    .iter()
+                    .find(|c| {
+                        c.tiles
+                            .iter()
+                            .any(|t| row.tiles.iter().any(|old| old.id == t.id))
+                    })
+                    .map(|c| c.key)
+            };
+            let leading = replacement(before.leading);
+            let selected = replacement(before.selected);
+            let member = self.selected_message();
             self.items = items;
             self.reflow();
+            if leading.is_some() || selected.is_some() {
+                Position {
+                    leading: leading.or(before.leading),
+                    selected: selected.or(before.selected),
+                    inset: before.inset,
+                }
+                .restore(&mut self.list);
+                self.member = member;
+            }
         }
+    }
+
+    #[cfg(feature = "live")]
+    pub fn visible_photos(&self) -> Vec<u64> {
+        let mut ids = Vec::new();
+        for (key, _) in self.list.rows() {
+            let row = self.items.iter().find(|c| c.key == key).unwrap();
+            let top = self.list.row_top(key).unwrap() as f32;
+            for (i, tile) in row.tiles.iter().enumerate() {
+                let rect = row.tile_rect(i, self.size.width - 40.);
+                if top + rect.y < self.size.height && top + rect.y + rect.size.height > 0. {
+                    ids.push(tile.id);
+                }
+            }
+        }
+        ids
     }
 
     pub fn redraw(&mut self, ui: &mut Ui, frame: &mut Frame, selected: bool) {
@@ -212,11 +276,27 @@ impl Timeline {
             fill(ui, row, color);
             if self.dirty || created.contains(&key) {
                 let item = self.items.iter().find(|c| c.key == key).unwrap();
-                screen
-                    .reconcile_with(ui, &self.template, &view::message(item))
-                    .unwrap();
-                if let Some(photo) = screen.entity(&["photo"]) {
-                    self.photo.bind(&mut ui.world, photo).unwrap();
+                let width = (self.size.width - 40.).max(1.);
+                let model = view::message(item, width, &self.previews);
+                screen.reconcile_with(ui, &self.template, &model).unwrap();
+                if let Some(body) = screen.entity(&["body"]) {
+                    let (shape, styles) =
+                        item.shape(&mut self.measure, (self.size.width - 40.).max(1.));
+                    item.decorate(ui, body, shape, styles, self.selection.as_ref());
+                }
+                for tile in &item.tiles {
+                    let name = tile.id.to_string();
+                    let Some(entity) = screen.entity(&[&name, "pixels"]) else {
+                        continue;
+                    };
+                    fill(ui, screen.entity(&[&name]).unwrap(), 0x0c1421ff);
+                    if let Some(bitmap) = self.previews.images.get(&tile.id) {
+                        ui.world
+                            .set(entity, PaintStyle::BITMAP, bitmap.clone())
+                            .unwrap();
+                    } else {
+                        ui.world.clear(entity, PaintStyle::BITMAP).unwrap();
+                    }
                 }
             }
             screen.update(ui, frame).unwrap();
@@ -230,6 +310,19 @@ impl Inbox {
         if let Some(target) = self.flow.active {
             let room = self.accounts.store.room(target).unwrap();
             let items = self.flow.rooms[&target].project(room);
+            if !self.connected_mode() {
+                for tile in items.iter().flat_map(|c| &c.tiles) {
+                    let pixels = if tile.id == 92 {
+                        &self.timeline.route
+                    } else {
+                        self.timeline.photo.bitmap(&self.ui.world).unwrap()
+                    };
+                    self.timeline
+                        .previews
+                        .images
+                        .insert(tile.id, pixels.clone());
+                }
+            }
             if let Some(search) = &mut self.flow.search {
                 let selected = search.hits.get(search.index).copied();
                 search.update(
@@ -249,7 +342,7 @@ impl Inbox {
             if let Some(search) = &self.flow.search
                 && let Some(key) = search.hits.get(search.index)
             {
-                self.timeline.list.apply(ListAction::Select(*key));
+                self.timeline.select_message(*key);
             }
         }
     }
@@ -316,6 +409,38 @@ impl Inbox {
         } else {
             "Write a message".into()
         };
+        if self.flow.focus == Focus::History && state.reply.is_none() && issue.is_none() {
+            if self.timeline.copied_link {
+                hint = "Link copied".into();
+            } else if let Some(item) = self
+                .timeline
+                .items
+                .iter()
+                .find(|c| Some(c.key) == self.timeline.list.selected())
+            {
+                if item
+                    .actions
+                    .iter()
+                    .any(|(_, a)| matches!(a, rich::Action::Vote(_)))
+                {
+                    hint = "Vote · click an answer or press Alt + its number".into();
+                } else if item
+                    .actions
+                    .iter()
+                    .any(|(_, a)| matches!(a, rich::Action::Reveal))
+                {
+                    hint = "Click to toggle spoiler · Ctrl+C copies visible text".into();
+                } else if item
+                    .actions
+                    .iter()
+                    .any(|(_, a)| matches!(a, rich::Action::Link(_)))
+                {
+                    hint = "Click an underlined link to copy its address".into();
+                } else if can_post && state.draft.is_empty() {
+                    hint = "Ctrl+C copy · Ctrl+Shift+R toggle 👍".into();
+                }
+            }
+        }
         let mut submit = if can_post { "Send" } else { "" };
         let mut search = "Find";
         #[cfg(feature = "live")]
@@ -335,6 +460,12 @@ impl Inbox {
             if live.more.get(&target) == Some(&false) {
                 info = "Loaded history".into();
             }
+        }
+        if let Some(fwd) = self.forward.as_ref().filter(|f| f.to == Some(target)) {
+            hint = format!(
+                "Ctrl+Shift+F to forward here · Esc cancels · {}",
+                rich::excerpt(fwd.message.body.summary(), 30)
+            );
         }
         if let Some(find) = &self.flow.search {
             info = if find.hits.is_empty() {

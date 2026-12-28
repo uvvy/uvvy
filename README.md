@@ -39,17 +39,11 @@ The [account panel](ui/accounts.syna) and both [protocol adapters](src/live)
 are opt-in. The normal desktop, replay, headless and benchmark modes stay
 on fixtures even when the adapters are compiled in.
 
-The [Justfile](Justfile) targets Linux x86_64. Start with a recent Rust
-toolchain, the sibling Syna checkout, `just`, Bash, curl, unzip, pkg-config
-and D-Bus development headers. Account storage uses an unlocked desktop
-Secret Service collection.
-
-On first use the recipes download TDLib 1.8.61, verify the pinned SHA-256
-digest and extract it under `target/native/`. On Ubuntu 26.04, missing
-LLVM C++ runtimes are downloaded with APT and unpacked there too. No
-system packages are installed. The recipes set the build and library
-paths for you and use the checkout's `target/` directory. Clearing
-`target/` triggers a fresh setup on the next run.
+The [Justfile](Justfile) uses Cargo with a recent Rust toolchain, the
+sibling Syna checkout, `just`, pkg-config and D-Bus development headers.
+Account storage requires an unlocked desktop Secret Service collection.
+The Telegram adapter uses [Grammers](https://docs.rs/grammers-client/0.12.0/grammers_client/)
+directly over MTProto. Its dependencies build from the Cargo lockfile.
 
 | Command | Purpose |
 |---|---|
@@ -58,8 +52,8 @@ paths for you and use the checkout's `target/` directory. Clearing
 | `just test` | Run all local tests, including the loopback server. |
 | `just clippy` | Check all targets with both adapters enabled. |
 
-Tests use an in-memory Matrix client on loopback, TDLib before account
-initialization and synthetic UI events. They avoid the desktop keyring.
+Tests use an in-memory Matrix client on loopback, independent Rust
+Telegram clients without network requests and synthetic UI events. They avoid the desktop keyring.
 Live reads and writes await separate testing with dedicated accounts.
 Adding or restoring an account contacts its service. Sends, edits,
 deletions, read receipts and joining a room affect that account.
@@ -80,7 +74,10 @@ Justfile loads it automatically and shell exports take precedence.
 Run `just run` and choose **QR code**. On a signed-in phone open
 **Telegram → Settings → Devices → Link Desktop Device** and scan the
 rotating code. **Phone number** is also available. A saved session
-reopens automatically. Secret chats are excluded.
+reopens automatically. Secret chats are excluded. Sign in once after
+switching to the Rust client. Old client sessions cannot be imported.
+Removing the old local database leaves its server-side device session
+listed until you terminate it under **Settings → Devices** in Telegram.
 
 For a build that includes the pair, set both values and run
 `UVVY_EMBED_TELEGRAM=1 just build`. Anyone with the binary or build
@@ -120,11 +117,13 @@ that slot’s saved login. A connection error leaves it intact.
   An ambiguous send stays under review. Check refreshes the timeline
   without sending a second copy.
 
-Secret Service stores the SDK database passphrases and Matrix session
-data. The SDKs use separate private directories under
-`$XDG_DATA_HOME/uvvy/sessions` (default `~/.local/share/uvvy/sessions`).
-Sign-out removes the keyring entry. The old SDK directories can remain on
-disk. Connected mode skips fixture profiles and development reloads.
+Secret Service stores per-slot keys and Matrix session data. Each slot
+has its own private directory under `$XDG_DATA_HOME/uvvy/sessions`
+(default `~/.local/share/uvvy/sessions`). Uvvy’s Telegram adapter uses
+redb with encrypted records for authorization, peers, update cursors,
+the inbox and up to 200 recent loaded messages per chat. Older history
+requires a network connection. Signing out clears that slot’s key and
+Telegram database. Matrix continues to use its SDK store. Connected mode skips fixture profiles and development reloads.
 Drafts and reading positions are currently in memory for the active session.
 Never put account secrets in arguments, environment variables or source files.
 
@@ -212,6 +211,47 @@ shows the account that will send the message.
 Use Command in place of Ctrl on macOS. Scroll up and press F3 to test the
 new message count. Select **Latest** and press F3 again to follow the end.
 
+### Reading rich messages
+
+Desktop startup extends the bundled DejaVu faces once using Syna’s host
+font discovery. On Ubuntu, install `fonts-noto-color-emoji` and restart
+Uvvy if Unicode emoji are missing. Telegram custom emoji and animated
+stickers need separate media support. The fixture and headless tests use
+explicit fonts so their results are independent of the installed fonts.
+
+In **Field notes**, scroll up to the two-image route album and the departure
+poll. The fixture uses Markdown for the route update. Incoming plain text
+remains literal. Telegram entities and Matrix formatted messages supply
+styles, links and spoilers directly. Select a message in history first.
+
+| Control | Action |
+| --- | --- |
+| Drag across text, Ctrl+C | Copy the selection. With no selection, copy the displayed card text. |
+| Click an underlined link | Copy its destination. Uvvy does not open it automatically. |
+| Click Reveal or Ctrl+Shift+S | Show or hide spoilers on this message. |
+| Click an answer or Alt+1 through Alt+9 | Vote on an open poll. The account’s service confirms the result. |
+| Ctrl+Shift+R | Toggle a 👍 reaction. |
+| Click a photo or Ctrl+O | Open the selected image in the viewer. Use left and right arrows to browse, Esc to cancel or close. |
+| Ctrl+Shift+F | Pick a writable conversation on the same account. Repeat the shortcut there to confirm or press Esc to cancel. |
+
+Telegram forwards the original message through the service. Matrix sends a text copy with the sender’s
+name.
+
+Photos appear as their cards enter the viewport. Telegram groups adjacent
+photos from the same album into a grid. Each tile has its own caption,
+search target and reply destination. Matrix images use the sender’s
+thumbnail when available. Plain images can use the homeserver thumbnail
+endpoint. Without a thumbnail, encrypted images are retrieved and
+decrypted by the Matrix SDK. Telegram link previews use media provided
+by Telegram and do not visit the linked site.
+
+Up to three inline previews load at once. Scrolling away cancels pending
+work. Decoded thumbnails stay in memory for the active conversation.
+Uvvy accepts JPEG, PNG and WebP previews up to 16 MiB encoded and five
+megapixels decoded. Protected Telegram photos stay hidden. Stickers,
+videos and files can show still previews when available. Playback and
+animated stickers are separate work.
+
 ### Restart with cached fixture data
 
 Desktop sessions are ephemeral by default. To test restart, launch twice
@@ -282,7 +322,7 @@ The [search panel](ui/search.syna) and [result card](ui/search-hit.syna)
 are compiled when you build Uvvy. Restart after changing them.
 
 Chat rows grow from 72 to 94 pixels for drafts. Message height depends on
-wrapped text, a quote and a fixture attachment. Keep geometry changes in
+wrapped text, a quote and the [reserved media grid](src/inline.rs). Keep geometry changes in
 sync with [timeline measurement](src/timeline.rs). The example postcard
 comes from Syna’s list-window demo. [View bindings](src/view.rs) consume
 [conversation state](src/workflow.rs) independently of mounted rows.
@@ -292,12 +332,13 @@ comes from Syna’s list-window demo. [View bindings](src/view.rs) consume
 
 ```sh
 cargo test --locked
+# Requires Ubuntu Noto Color Emoji
+cargo test --locked desktop_inbox_and_message -- --ignored --nocapture
 cargo test --locked --features dev
 cargo test --locked --features dev product_test
 cargo clippy --locked --all-targets --features dev -- -D warnings
 cargo fmt --check
 ```
 
-The [separate SDK probe](probes/sdk-check/README.md) checks Telegram
-and Matrix initialization without accounts. Its own manifest and lockfile
-keep native TDLib requirements out of the default desktop build.
+The [separate SDK probe](probes/sdk-check/README.md) checks independent Telegram
+sender shutdown and Matrix login discovery without accounts.

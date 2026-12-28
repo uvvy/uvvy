@@ -1,951 +1,934 @@
-//! TDLib multiplexes every client (including function results) through a
-//! single blocking receive call. Never wait for UI capacity on that thread.
+//! Each account has its own Grammers sender pool and encrypted local store.
+mod cards;
+mod login;
 mod lookup;
+mod store;
 use super::*;
-use domain::Body;
-use e::{AuthorizationState as Auth, Update};
-use std::sync::{Mutex, OnceLock};
-use tdlib_rs::{enums as e, functions as td, types as t};
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use grammers_client::{
+    Client, InvocationError, SenderPool,
+    message::{InputMessage, InputReactions, Message as Native},
+    peer::{Dialog, Peer},
+    sender::UpdatesConfiguration,
+    tl::{self, enums as e, functions as f, types as t},
+    update::Update,
+};
+use grammers_session::{
+    Session as _,
+    types::{PeerId, PeerInfo, PeerKind, PeerRef},
+};
+#[cfg(test)]
+pub(super) use login::SETUP;
+pub(super) use login::{Login, credentials};
+use serde::{Deserialize, Serialize};
+use store::Store;
 
-#[derive(Default)]
-struct Routes {
-    clients: BTreeMap<i32, mpsc::UnboundedSender<Box<Update>>>,
+const DB: &str = "Unable to open or save the local Telegram database";
+const NETWORK: &str = "Telegram unavailable. Check your connection and retry.";
+const EXPIRED: &str = "Telegram session expired. Sign in again.";
+const PAGE: usize = 50;
+fn local(id: PeerId) -> u64 {
+    id.bot_api_dialog_id_unchecked() as u64
 }
-
-impl Routes {
-    fn subscribe(&mut self, id: i32) -> mpsc::UnboundedReceiver<Box<Update>> {
-        // Initial sync can deliver thousands of updates before the reply
-        // that wakes this account. The same reader resolves that reply, so
-        // it must neither block nor drop deltas. Only this SDK handoff can
-        // grow with a burst. Commands and the UI mailbox remain bounded.
-        let (tx, rx) = mpsc::unbounded_channel();
-        self.clients.insert(id, tx);
-        rx
-    }
-
-    fn dispatch(&mut self, id: i32, update: Update) {
-        if let Some(tx) = self.clients.get(&id)
-            && tx.send(Box::new(update)).is_err()
-        {
-            self.clients.remove(&id);
+fn failure(err: InvocationError) -> &'static str {
+    match err {
+        InvocationError::Rpc(e) if e.code == 401 => EXPIRED,
+        InvocationError::Rpc(e) if e.code == 420 => {
+            "Telegram rate limit. Wait before trying again."
         }
+        InvocationError::Rpc(_) => {
+            "Telegram rejected this action. Check permissions and try again."
+        }
+        _ => NETWORK,
     }
 }
-
-fn routes() -> &'static Mutex<Routes> {
-    static ROUTES: OnceLock<Mutex<Routes>> = OnceLock::new();
-    ROUTES.get_or_init(|| {
-        std::thread::spawn(|| {
-            loop {
-                if let Some((update, id)) = tdlib_rs::receive() {
-                    routes().lock().unwrap().dispatch(id, update);
-                }
-            }
-        });
-        Mutex::default()
-    })
+#[derive(Clone, Serialize, Deserialize)]
+struct Chat {
+    peer: PeerRef,
+    listing: Listing,
+    last: u64,
 }
-
-struct Client(i32);
-impl Client {
-    fn new() -> (Self, mpsc::UnboundedReceiver<Box<Update>>) {
-        let id = tdlib_rs::create_client();
-        let rx = routes().lock().unwrap().subscribe(id);
-        (Self(id), rx)
-    }
-}
-impl Drop for Client {
-    fn drop(&mut self) {
-        let id = self.0;
-        routes().lock().unwrap().clients.remove(&id);
-        tokio::spawn(async move {
-            let _ = td::close(id).await;
-        });
-    }
-}
-
-async fn report(sink: &Sink, error: t::Error) -> Result<()> {
-    if error.code == 429 {
-        let seconds = error
-            .message
-            .split_whitespace()
-            .next_back()
-            .and_then(|s| s.parse::<u32>().ok())
-            .unwrap_or(60);
-        sink.emit(Notice::Status(
-            "Telegram rate limit. Wait before trying again.",
-        ))
-        .await?;
-        tokio::time::sleep(Duration::from_secs(seconds.into())).await;
-        sink.emit(Notice::Status("Ready to try again")).await
-    } else {
-        sink.emit(Notice::Status(
-            "Telegram rejected the request. Check permissions or try again.",
-        ))
-        .await
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Login {
-    Restore,
-    Qr,
-    Phone,
-}
-
-pub(super) const SETUP: &str = "Configure Telegram app ID";
-const INVALID: &str =
-    "Check TELEGRAM_API_ID (positive number) and TELEGRAM_API_HASH (32 hex characters).";
-
-fn parse_credentials(id: Option<&str>, hash: Option<&str>) -> Result<(i32, Secret)> {
-    let id = id
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or(SETUP)?
-        .parse::<i32>()
-        .ok()
-        .filter(|n| *n > 0)
-        .ok_or(INVALID)?;
-    let hash = hash
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .ok_or(SETUP)?;
-    if hash.len() != 32 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(INVALID);
-    }
-    Ok((id, Secret::new(hash.to_owned())))
-}
-
-// Treat a runtime override as a pair, so an incomplete override cannot mix
-// two different Telegram application registrations.
-pub(super) fn credentials() -> Result<(i32, Secret)> {
-    let id = std::env::var("TELEGRAM_API_ID").ok();
-    let hash = std::env::var("TELEGRAM_API_HASH").ok().map(Secret::new);
-    #[cfg(embed_telegram)]
-    if id.is_none() && hash.is_none() {
-        return parse_credentials(
-            Some(env!("TELEGRAM_API_ID")),
-            Some(env!("TELEGRAM_API_HASH")),
-        );
-    }
-    parse_credentials(id.as_deref(), hash.as_ref().map(|s| s.as_str()))
-}
-
-async fn challenge(
-    sink: &Sink,
-    vault: &vault::Vault,
-    id: i32,
-    state: Auth,
-    method: Login,
-    api: &(i32, Secret),
-) -> Result<()> {
-    if matches!(state, Auth::WaitTdlibParameters) {
-        let path = vault
-            .path()?
-            .to_str()
-            .ok_or("Invalid data path")?
-            .to_owned();
-        td::set_tdlib_parameters(
-            false,
-            path.clone(),
-            path,
-            vault.key.clone(),
-            true,
-            true,
-            true,
-            false,
-            api.0,
-            api.1.to_string(),
-            "en".into(),
-            "Desktop".into(),
-            "Linux".into(),
-            env!("CARGO_PKG_VERSION").into(),
-            id,
-        )
-        .await
-        .map_err(
-            |_| "Cannot start Telegram. Check the application credentials and data directory.",
-        )?;
-        return Ok(());
-    }
-    // Only an explicit sign-in may initiate a QR request or prompt for credentials.
-    if matches!(method, Login::Restore) {
-        return Err("Telegram sign-in required. Choose QR code or phone number.");
-    }
-    loop {
-        let result = match &state {
-            Auth::WaitPhoneNumber if matches!(method, Login::Qr) => {
-                sink.emit(Notice::Status("Requesting a QR code from Telegram…")).await?;
-                if let Err(error) = td::request_qr_code_authentication(vec![], id).await {
-                    report(sink, error).await?;
-                    return Err("Telegram could not start QR sign-in. Try again or choose Phone number.");
-                }
-                return Ok(());
-            }
-            Auth::WaitOtherDeviceConfirmation(step) => {
-                let layers = qr::layers(&step.link)?;
-                return sink.emit(Notice::Prompt(Prompt::Scan(layers))).await;
-            }
-            Auth::WaitPhoneNumber => {
-                td::set_authentication_phone_number(
-                    sink.input(
-                        "Phone number with country code",
-                        false,
-                        "Use the number linked to Telegram, including + and your country code. Telegram will send you a login code.",
-                    )
-                        .await?
-                        .to_string(),
-                    None,
-                    id,
-                )
-                .await
-            }
-            Auth::WaitCode(_) => {
-                td::check_authentication_code(
-                    sink.input(
-                        "Telegram sign-in code",
-                        true,
-                        "Check Telegram on your other device or your SMS messages. Never share this code with anyone.",
-                    ).await?.to_string(),
-                    id,
-                )
-                .await
-            }
-            Auth::WaitPassword(_) => {
-                td::check_authentication_password(
-                    sink.input(
-                        "Telegram two-step verification password",
-                        true,
-                        "Enter the extra password you set in Telegram under Privacy and Security.",
-                    )
-                        .await?
-                        .to_string(),
-                    id,
-                )
-                .await
-            }
-            Auth::WaitEmailAddress(_) => {
-                td::set_authentication_email_address(
-                    sink.ask("Telegram sign-in email", true).await?.to_string(),
-                    id,
-                )
-                .await
-            }
-            Auth::WaitEmailCode(_) => {
-                td::check_authentication_email_code(
-                    e::EmailAddressAuthentication::Code(t::EmailAddressAuthenticationCode {
-                        code: sink.ask("Telegram email code", true).await?.to_string(),
-                    }),
-                    id,
-                )
-                .await
-            }
-            _ => return Err("This Telegram sign-in step requires another client"),
+impl Chat {
+    fn new(dialog: Dialog, index: usize) -> Option<Self> {
+        let e::Dialog::Dialog(d) = &dialog.raw else {
+            return None;
         };
-        match result {
-            Ok(()) => return Ok(()),
-            Err(error) => report(sink, error).await?,
-        }
-    }
-}
-
-fn topic(m: &t::Message) -> Option<u64> {
-    match &m.topic_id {
-        Some(e::MessageTopic::Thread(t)) => Some(t.message_thread_id as u64),
-        Some(e::MessageTopic::Forum(t)) => Some(t.forum_topic_id as u64),
-        _ => None,
-    }
-}
-fn media(content: &e::MessageContent) -> &'static str {
-    use e::MessageContent::*;
-    match content {
-        MessageText(_) => "text",
-        MessagePhoto(_) => "photo",
-        MessageVideo(_) => "video",
-        MessageAnimation(_) => "gif",
-        MessageSticker(_) => "sticker",
-        MessageAudio(_) => "audio",
-        MessageVoiceNote(_) => "voice",
-        MessageDocument(_) => "file",
-        MessagePoll(_) => "poll",
-        _ => "other",
-    }
-}
-fn body(content: &e::MessageContent) -> Body {
-    match content {
-        e::MessageContent::MessageText(text) => Body::Text(text.text.text.clone()),
-        e::MessageContent::MessagePhoto(m) if !m.caption.text.is_empty() => {
-            Body::Text(m.caption.text.clone())
-        }
-        e::MessageContent::MessageVideo(m) if !m.caption.text.is_empty() => {
-            Body::Text(m.caption.text.clone())
-        }
-        e::MessageContent::MessageAnimation(m) if !m.caption.text.is_empty() => {
-            Body::Text(m.caption.text.clone())
-        }
-        e::MessageContent::MessageDocument(m) if !m.caption.text.is_empty() => {
-            Body::Text(m.caption.text.clone())
-        }
-        _ => Body::Unsupported,
-    }
-}
-fn text_input(text: String) -> e::InputMessageContent {
-    e::InputMessageContent::InputMessageText(t::InputMessageText {
-        text: t::FormattedText {
-            text,
-            entities: vec![],
-        },
-        link_preview_options: None,
-        clear_draft: false,
-    })
-}
-
-#[derive(Default)]
-struct History {
-    messages: BTreeMap<i64, Message>,
-    cursor: i64,
-    exhausted: bool,
-    dirty: bool,
-}
-impl History {
-    // TDLib may return a single cached message even for a request of 50.
-    // Only a page without any older IDs exhausts this cursor.
-    fn advance(&mut self, ids: impl Iterator<Item = i64>) {
-        let next = ids.filter(|&id| self.cursor == 0 || id < self.cursor).min();
-        self.exhausted = next.is_none();
-        if let Some(next) = next {
-            self.cursor = next;
-        }
-    }
-}
-
-#[derive(Default)]
-struct State {
-    chats: BTreeMap<i64, t::Chat>,
-    users: BTreeMap<i64, String>,
-    folders: BTreeMap<i32, String>,
-    order: Vec<i32>,
-    main_position: i32,
-    handles: BTreeMap<i64, String>,
-    contacts: BTreeSet<i64>,
-    group_handles: BTreeMap<i64, String>,
-    history: BTreeMap<i64, History>,
-    pending: BTreeMap<(i64, i64), u64>,
-    dirty: bool,
-}
-
-impl State {
-    fn insert(&mut self, m: t::Message) {
-        let Some(history) = self.history.get_mut(&m.chat_id) else {
-            return;
-        };
-        if m.sending_state.is_some() {
-            return;
-        }
-        let mut item = Message::text(m.id as u64, "");
-        item.body = body(&m.content);
-        item.timestamp = i64::from(m.date);
-        item.thread_root = topic(&m);
-        item.media = media(&m.content).into();
-        item.own = m.is_outgoing;
-        item.sender = if m.is_outgoing {
-            "You".into()
-        } else {
-            match m.sender_id {
-                e::MessageSender::User(u) => self
-                    .users
-                    .get(&u.user_id)
-                    .cloned()
-                    .unwrap_or_else(|| u.user_id.to_string()),
-                e::MessageSender::Chat(c) => self
-                    .chats
-                    .get(&c.chat_id)
-                    .map(|chat| chat.title.clone())
-                    .unwrap_or_else(|| c.chat_id.to_string()),
-            }
-        };
-        if let Some(e::MessageReplyTo::Message(reply)) = m.reply_to
-            && (reply.chat_id == 0 || reply.chat_id == m.chat_id)
-        {
-            item.reply_to = Some(reply.message_id as u64);
-        }
-        history.messages.insert(m.id, item);
-        history.dirty = true;
-    }
-
-    fn flags(&self, chat: &t::Chat) -> String {
+        let peer = dialog.peer_ref();
         let mut flags = Vec::new();
-        if matches!(&chat.r#type,e::ChatType::Private(p) if self.contacts.contains(&p.user_id)) {
-            flags.push("contact");
-        }
-        if chat.positions.iter().any(|p| p.is_pinned) {
+        let writable = match dialog.peer() {
+            Peer::User(user) => {
+                if matches!(&user.raw,e::User::User(u) if u.contact) {
+                    flags.push("contact");
+                }
+                if user.is_bot() {
+                    flags.push("bot");
+                }
+                !matches!(&user.raw,e::User::User(u) if u.deleted)
+            }
+            Peer::Channel(c) => {
+                flags.push("channel");
+                c.raw.creator || c.admin_rights().is_some_and(|r| r.post_messages)
+            }
+            Peer::Group(g) => {
+                flags.push("group");
+                match &g.raw {
+                    e::Chat::Channel(c) => {
+                        !c.left
+                            && (c.creator
+                                || c.admin_rights.is_some()
+                                || !restricted(&c.banned_rights)
+                                    && !restricted(&c.default_banned_rights))
+                    }
+                    e::Chat::Chat(c) => {
+                        !c.left
+                            && !c.deactivated
+                            && (c.creator
+                                || c.admin_rights.is_some()
+                                || !restricted(&c.default_banned_rights))
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        if d.pinned {
             flags.push("pinned");
         }
-        if chat.notification_settings.mute_for > 0 {
-            flags.push("muted");
-        }
-        if chat
-            .positions
-            .iter()
-            .any(|p| matches!(p.list, e::ChatList::Archive))
-        {
+        if d.folder_id == Some(1) {
             flags.push("archived");
         }
-        flags.join(" ")
+        let e::PeerNotifySettings::Settings(n) = &d.notify_settings;
+        if n.mute_until.is_some_and(|t| {
+            t as i64
+                > std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64
+        }) {
+            flags.push("muted");
+        }
+        let id = local(peer.id);
+        let last = dialog.last_message.as_ref().map(cards::project);
+        let listing = Listing {
+            local: id,
+            name: dialog.peer().name().unwrap_or("Telegram").into(),
+            preview: last
+                .as_ref()
+                .map(|m| m.body.summary().to_owned())
+                .unwrap_or_default(),
+            access: if writable {
+                Access::Member
+            } else {
+                Access::ReadOnly
+            },
+            unread: d.unread_count.max(i32::from(d.unread_mark)).max(0) as u32,
+            rank: if d.pinned {
+                i64::MAX - index as i64
+            } else {
+                last.as_ref().map_or(0, |m| m.timestamp * 1000)
+            },
+            folders: vec![],
+            meta: search::Metadata {
+                native: (id as i64).to_string(),
+                handle: dialog
+                    .peer()
+                    .usernames()
+                    .into_iter()
+                    .map(|s| format!("@{s}"))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                flags: flags.join(" "),
+                ..Default::default()
+            },
+        };
+        Some(Self {
+            peer,
+            listing,
+            last: d.top_message as u64,
+        })
+    }
+}
+fn restricted(rights: &Option<e::ChatBannedRights>) -> bool {
+    matches!(rights,Some(e::ChatBannedRights::Rights(r)) if r.send_messages||r.send_plain||r.view_messages)
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct History {
+    messages: BTreeMap<u64, Message>,
+    exhausted: bool,
+}
+impl History {
+    fn merge(&mut self, offset: u64, batch: Vec<Message>) {
+        // A full refresh is authoritative inside its returned ID interval.
+        let floor = batch.iter().map(|m| m.id).min().unwrap_or(0);
+        let full = batch.len() == PAGE;
+        self.messages
+            .retain(|&id, _| (offset != 0 && id >= offset) || (full && id < floor));
+        for m in batch {
+            self.messages.insert(m.id, m);
+        }
+        self.exhausted = !full;
+    }
+    fn snapshot(&self) -> Self {
+        let limit = PAGE * 4;
+        Self {
+            messages: self
+                .messages
+                .iter()
+                .rev()
+                .take(limit)
+                .map(|(&id, m)| (id, m.clone()))
+                .collect(),
+            exhausted: self.exhausted && self.messages.len() <= limit,
+        }
+    }
+    fn notice(&self, room: u64) -> Notice {
+        Notice::History {
+            local: room,
+            messages: self.messages.values().cloned().collect(),
+            more: !self.exhausted,
+        }
+    }
+}
+struct State {
+    client: Client,
+    store: Arc<Store>,
+    chats: BTreeMap<u64, Chat>,
+    history: BTreeMap<u64, History>,
+    inbox_dirty: bool,
+    filters: Vec<e::DialogFilter>,
+    photos: tokio::task::JoinSet<()>,
+}
+impl State {
+    fn peer(&self, id: u64) -> Result<PeerRef> {
+        self.chats
+            .get(&id)
+            .map(|c| c.peer)
+            .ok_or("Chat no longer available")
     }
     fn listings(&self) -> Vec<Listing> {
-        self.chats
-            .values()
-            .filter(|chat| {
-                !matches!(chat.r#type, e::ChatType::Secret(_))
-                    && chat.positions.iter().any(|p| p.order != 0)
-            })
-            .map(|chat| {
-                let folders = chat
-                    .positions
-                    .iter()
-                    .filter(|p| p.order != 0)
-                    .filter_map(|p| match &p.list {
-                        e::ChatList::Folder(f) => self.folders.get(&f.chat_folder_id).cloned(),
-                        e::ChatList::Archive => Some("Archive".into()),
-                        _ => None,
-                    })
-                    .collect();
-                let last = chat.last_message.as_ref();
-                Listing {
-                    local: chat.id as u64,
-                    name: chat.title.clone(),
-                    preview: last
-                        .map(|m| body(&m.content).summary().to_owned())
-                        .unwrap_or_default(),
-                    access: if chat.permissions.can_send_basic_messages {
-                        Access::Member
-                    } else {
-                        Access::ReadOnly
-                    },
-                    unread: chat.unread_count.max(0) as u32,
-                    rank: chat
-                        .positions
-                        .iter()
-                        .find(|p| matches!(p.list, e::ChatList::Main) && p.is_pinned)
-                        .map_or_else(|| last.map_or(0, |m| i64::from(m.date) * 1000), |p| p.order),
-                    meta: search::Metadata {
-                        native: chat.id.to_string(),
-                        handle: self.handle(chat),
-                        flags: self.flags(chat),
-                        ..Default::default()
-                    },
-                    folders,
-                }
-            })
-            .collect()
+        self.chats.values().map(|c| c.listing.clone()).collect()
     }
     async fn publish(&mut self, sink: &Sink) -> Result<()> {
-        if std::mem::take(&mut self.dirty) {
-            sink.emit(Notice::Rooms(self.listings())).await?;
-        }
-        for (&chat, h) in &mut self.history {
-            if std::mem::take(&mut h.dirty) {
-                sink.emit(Notice::History {
-                    local: chat as u64,
-                    messages: h.messages.values().cloned().collect(),
-                    more: !h.exhausted,
-                })
-                .await?;
+        self.apply_folders();
+        self.inbox_dirty = false;
+        self.store.put("inbox", &self.chats).await.map_err(|_| DB)?;
+        sink.emit(Notice::Rooms(self.listings())).await
+    }
+    fn stored(&self, room: u64) -> Result<History> {
+        Ok(self
+            .store
+            .get(&format!("history/{room}"))
+            .map_err(|_| DB)?
+            .unwrap_or_default())
+    }
+    async fn cached(&mut self, sink: &Sink, room: u64) -> Result<()> {
+        if !self.history.contains_key(&room) {
+            let h = self.stored(room)?;
+            if !h.messages.is_empty() {
+                sink.emit(h.notice(room)).await?;
             }
+            self.history.insert(room, h);
         }
         Ok(())
     }
-
+    async fn save(&self, sink: &Sink, room: u64) -> Result<()> {
+        let h = &self.history[&room];
+        self.store
+            .put(&format!("history/{room}"), &h.snapshot())
+            .await
+            .map_err(|_| DB)?;
+        sink.emit(h.notice(room)).await
+    }
     async fn page(
         &mut self,
-        client: i32,
-        chat: i64,
+        sink: &Sink,
+        room: u64,
         older: bool,
-    ) -> std::result::Result<(), t::Error> {
-        let h = self.history.entry(chat).or_default();
-        // On a request error publish the unchanged page to re-enable paging.
-        h.dirty = true;
-        let mut cursor = if older { h.cursor } else { 0 };
-        let advance = older || h.cursor == 0;
-        let mut count = 0;
-        // A short, non-empty page (often just one cached message) is not EOF.
-        loop {
-            let e::Messages::Messages(page) =
-                td::get_chat_history(chat, cursor, 0, 50, false, client).await?;
-            let history = self.history.get_mut(&chat).unwrap();
-            if advance {
-                history.advance(page.messages.iter().flatten().map(|message| message.id));
+        around: Option<u64>,
+    ) -> Result<()> {
+        let peer = self.peer(room)?;
+        self.cached(sink, room).await?;
+        let offset = if let Some(id) = around {
+            id + PAGE as u64 / 2
+        } else if older {
+            self.history[&room]
+                .messages
+                .keys()
+                .next()
+                .copied()
+                .unwrap_or_default()
+        } else {
+            0
+        };
+        let mut iter = self
+            .client
+            .iter_messages(peer)
+            .offset_id(offset as i32)
+            .limit(PAGE);
+        let mut batch = vec![];
+        while let Some(m) = iter.next().await.map_err(failure)? {
+            batch.push(cards::project(&m));
+        }
+        let h = self.history.get_mut(&room).unwrap();
+        if around.is_some() {
+            for m in batch {
+                h.messages.insert(m.id, m);
             }
-            let next = history.cursor;
-            for message in page.messages.into_iter().flatten() {
-                self.insert(message);
-                count += 1;
+        } else {
+            h.merge(offset, batch);
+        }
+        self.save(sink, room).await
+    }
+    async fn upsert(&mut self, sink: &Sink, room: u64, m: Message, new: bool) -> Result<()> {
+        let Some(chat) = self.chats.get_mut(&room) else {
+            return Ok(());
+        };
+        let top = m.id >= chat.last;
+        if top {
+            if new && !m.own && m.id > chat.last {
+                chat.listing.unread = chat.listing.unread.saturating_add(1);
             }
-            if next == cursor || count >= 40 || !advance {
-                break;
+            chat.last = m.id;
+            chat.listing.preview = m.body.summary().to_owned();
+            if !chat.listing.meta.flags.contains("pinned") {
+                chat.listing.rank = m.timestamp * 1000;
             }
-            cursor = next;
+        }
+        if let Some(h) = self.history.get_mut(&room) {
+            h.messages.insert(m.id, m);
+            self.save(sink, room).await?;
+        } else {
+            let mut h = self.stored(room)?;
+            if top || h.messages.contains_key(&m.id) {
+                h.messages.insert(m.id, m);
+                self.store
+                    .put(&format!("history/{room}"), &h.snapshot())
+                    .await
+                    .map_err(|_| DB)?;
+            }
+        }
+        self.inbox_dirty |= top;
+        Ok(())
+    }
+    async fn remove(&mut self, sink: &Sink, room: u64, ids: &[i32]) -> Result<()> {
+        let mut cached;
+        let loaded = self.history.contains_key(&room);
+        let h = if let Some(h) = self.history.get_mut(&room) {
+            h
+        } else {
+            cached = self.stored(room)?;
+            &mut cached
+        };
+        let old = h.messages.len();
+        for id in ids {
+            h.messages.remove(&(*id as u64));
+        }
+        let mut changed = false;
+        if let Some(chat) = self.chats.get_mut(&room)
+            && ids.contains(&(chat.last as i32))
+        {
+            chat.last = h.messages.keys().next_back().copied().unwrap_or_default();
+            chat.listing.preview = h
+                .messages
+                .values()
+                .next_back()
+                .map(|m| m.body.summary().to_owned())
+                .unwrap_or_default();
+            changed = true;
+        }
+        if old != h.messages.len() {
+            if loaded {
+                self.save(sink, room).await?;
+            } else {
+                self.store
+                    .put(&format!("history/{room}"), h)
+                    .await
+                    .map_err(|_| DB)?;
+            }
+        }
+        if changed {
+            self.publish(sink).await?
         }
         Ok(())
     }
-
-    async fn update(&mut self, sink: &Sink, update: Update) -> Result<()> {
-        match update {
-            Update::NewChat(u) => {
-                self.chats.insert(u.chat.id, u.chat);
-            }
-            Update::Supergroup(u) => {
-                self.group_handles.insert(
-                    u.supergroup.id,
-                    lookup::handles(u.supergroup.usernames.as_ref()),
-                );
-            }
-            Update::User(u) => {
-                self.handles
-                    .insert(u.user.id, lookup::handles(u.user.usernames.as_ref()));
-                if u.user.is_contact {
-                    self.contacts.insert(u.user.id);
-                } else {
-                    self.contacts.remove(&u.user.id);
-                }
-                self.users.insert(
-                    u.user.id,
-                    format!("{} {}", u.user.first_name, u.user.last_name)
-                        .trim()
-                        .to_owned(),
-                );
-                if !self.chats.contains_key(&u.user.id) {
-                    return Ok(());
-                }
-            }
-            Update::ChatNotificationSettings(u) => {
-                if let Some(chat) = self.chats.get_mut(&u.chat_id) {
-                    chat.notification_settings = u.notification_settings;
-                }
-            }
-            Update::ChatFolders(u) => {
-                self.order = u.chat_folders.iter().map(|f| f.id).collect();
-                self.main_position = u.main_chat_list_position;
-                self.folders = u
-                    .chat_folders
-                    .into_iter()
-                    .map(|f| (f.id, f.name.text.text))
-                    .collect()
-            }
-            Update::ChatPosition(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.positions.retain(|p| p.list != u.position.list);
-                    if u.position.order != 0 {
-                        c.positions.push(u.position);
-                    }
-                }
-            }
-            Update::ChatLastMessage(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.last_message = u.last_message;
-                    c.positions = u.positions;
-                }
-            }
-            Update::ChatDraftMessage(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.positions = u.positions;
-                }
-            }
-            Update::ChatTitle(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.title = u.title;
-                }
-            }
-            Update::ChatPermissions(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.permissions = u.permissions;
-                }
-            }
-            Update::ChatReadInbox(u) => {
-                if let Some(c) = self.chats.get_mut(&u.chat_id) {
-                    c.unread_count = u.unread_count;
-                }
-            }
-            Update::NewMessage(u) => self.insert(u.message),
-            Update::MessageContent(u) => {
-                if let Some(c) = self
-                    .chats
-                    .get_mut(&u.chat_id)
-                    .and_then(|c| c.last_message.as_mut())
-                    .filter(|m| m.id == u.message_id)
-                {
-                    c.content = u.new_content.clone();
-                }
-                if let Some(h) = self.history.get_mut(&u.chat_id)
-                    && let Some(m) = h.messages.get_mut(&u.message_id)
-                {
-                    m.body = body(&u.new_content);
-                    m.media = media(&u.new_content).into();
-                    m.revision += 1;
-                    h.dirty = true;
-                }
-            }
-            Update::DeleteMessages(u) if !u.from_cache => {
-                if let Some(h) = self.history.get_mut(&u.chat_id) {
-                    for id in u.message_ids {
-                        h.messages.remove(&id);
-                    }
-                    h.dirty = true;
-                }
-            }
-            Update::MessageSendSucceeded(u) => {
-                let m = u.message;
-                if let Some(key) = self.pending.remove(&(m.chat_id, u.old_message_id)) {
-                    sink.receipt(
-                        m.chat_id as u64,
-                        key,
-                        Some(m.id as u64),
-                        Delivery::Confirmed,
-                    )
-                    .await?;
-                }
-                self.insert(m);
-            }
-            Update::MessageSendFailed(u) => {
-                if let Some(key) = self.pending.remove(&(u.message.chat_id, u.old_message_id)) {
-                    sink.receipt(u.message.chat_id as u64, key, None, Delivery::Review)
-                        .await?;
-                }
-                report(sink, u.error).await?;
-            }
-            Update::ConnectionState(u) => {
-                return sink
-                    .emit(Notice::Connection(matches!(
-                        u.state,
-                        e::ConnectionState::Ready
-                    )))
-                    .await;
-            }
-            _ => return Ok(()),
+    async fn refetch(&mut self, sink: &Sink, room: u64, id: u64) -> Result<()> {
+        let peer = self.peer(room)?;
+        if let Some(m) = self
+            .client
+            .get_messages_by_id(peer, &[id as i32])
+            .await
+            .map_err(failure)?
+            .pop()
+            .flatten()
+        {
+            self.upsert(sink, room, cards::project(&m), false).await?
         }
-        self.dirty = true;
         Ok(())
     }
-    async fn command(&mut self, sink: &Sink, id: i32, request: Request) -> Result<()> {
-        let result = match request {
+    async fn command(&mut self, sink: &Sink, request: Request) -> Result<()> {
+        match request {
             Request::Lookup(req) => {
                 return sink
                     .emit(Notice::Matches(
                         req.generation,
-                        self.lookup(sink.session, id, req).await,
+                        self.lookup(sink.session, req).await,
                     ))
                     .await;
             }
             Request::Folder(generation, op) => {
-                return sink
-                    .emit(Notice::Matches(
-                        generation,
-                        self.folder(sink.session, id, op).await,
-                    ))
-                    .await;
-            }
-            Request::Around(room, msg) => {
-                match td::get_chat_history(room as i64, msg as i64, -15, 32, false, id).await {
-                    Ok(e::Messages::Messages(page)) => {
-                        for m in page.messages.into_iter().flatten() {
-                            self.insert(m);
-                        }
-                        Ok(())
-                    }
-                    Err(e) => Err(e),
+                let reply = self.folder(sink.session, op).await;
+                if reply.is_ok() {
+                    self.publish(sink).await?;
                 }
+                return sink.emit(Notice::Matches(generation, reply)).await;
             }
-            Request::Open(room) => self.page(id, room as i64, false).await,
-            Request::Older(room) => self.page(id, room as i64, true).await,
+            Request::Open(room) => self.page(sink, room, false, None).await?,
+            Request::Older(room) => self.page(sink, room, true, None).await?,
+            Request::Around(room, id) => self.page(sink, room, false, Some(id)).await?,
             Request::Read(room) => {
-                let Some(&last) = self
-                    .history
-                    .get(&(room as i64))
-                    .and_then(|h| h.messages.keys().next_back())
-                else {
-                    return Ok(());
-                };
-                td::view_messages(room as i64, vec![last], None, true, id).await
+                self.client
+                    .mark_as_read(self.peer(room)?)
+                    .await
+                    .map_err(failure)?;
+                if let Some(c) = self.chats.get_mut(&room)
+                    && c.listing.unread != 0
+                {
+                    c.listing.unread = 0;
+                    self.publish(sink).await?;
+                }
             }
             Request::Send {
                 room,
                 key,
-                parent,
                 text,
+                parent,
             } => {
-                let reply = parent.map(|p| {
-                    e::InputMessageReplyTo::Message(t::InputMessageReplyToMessage {
-                        message_id: p as i64,
-                        ..Default::default()
-                    })
-                });
-                match td::send_message(room as i64, None, reply, None, text_input(text), id).await {
-                    Ok(e::Message::Message(m)) => {
-                        if m.sending_state.is_some() {
-                            self.pending.insert((m.chat_id, m.id), key);
-                        } else {
-                            sink.receipt(room, key, Some(m.id as u64), Delivery::Confirmed)
-                                .await?;
-                            self.insert(m);
-                        }
-                        Ok(())
+                let input = InputMessage::new()
+                    .text(text)
+                    .reply_to(parent.map(|n| n as i32));
+                match self.client.send_message(self.peer(room)?, input).await {
+                    Ok(m) => {
+                        sink.receipt(room, key, Some(m.id() as u64), Delivery::Confirmed)
+                            .await?;
+                        self.upsert(sink, room, cards::project(&m), true).await?;
                     }
-                    Err(e) => {
-                        sink.receipt(room, key, None, Delivery::Failed).await?;
-                        Err(e)
+                    Err(err) => {
+                        let state = if matches!(err, InvocationError::Rpc(_)) {
+                            Delivery::Failed
+                        } else {
+                            Delivery::Review
+                        };
+                        sink.receipt(room, key, None, state).await?;
+                        return Err(failure(err));
                     }
                 }
             }
-            Request::Edit {
-                room,
-                id: msg,
-                text,
-            } => td::edit_message_text(room as i64, msg as i64, text_input(text), id)
-                .await
-                .map(|_| ()),
-            Request::Delete { room, id: msg } => {
-                td::delete_messages(room as i64, vec![msg as i64], true, id).await
+            Request::Forward { from, id, to } => {
+                let forwarded = self
+                    .client
+                    .forward_messages(self.peer(to)?, &[id as i32], self.peer(from)?)
+                    .await
+                    .map_err(failure)?;
+                let m = forwarded
+                    .into_iter()
+                    .flatten()
+                    .next()
+                    .ok_or("Telegram did not forward this message")?;
+                self.upsert(sink, to, cards::project(&m), true).await?;
             }
-            _ => return Ok(()),
-        };
-        if let Err(e) = result {
-            report(sink, e).await?;
+            Request::Edit { room, id, text } => {
+                self.client
+                    .edit_message(self.peer(room)?, id as i32, text)
+                    .await
+                    .map_err(failure)?;
+                self.refetch(sink, room, id).await?;
+            }
+            Request::Delete { room, id } => {
+                self.client
+                    .delete_messages(self.peer(room)?, &[id as i32])
+                    .await
+                    .map_err(failure)?;
+                self.remove(sink, room, &[id as i32]).await?;
+            }
+            Request::React { room, id, remove } => {
+                let reaction = if remove {
+                    InputReactions::remove()
+                } else {
+                    InputReactions::emoticon("👍")
+                };
+                self.client
+                    .send_reactions(self.peer(room)?, id as i32, reaction)
+                    .await
+                    .map_err(failure)?;
+                self.refetch(sink, room, id).await?;
+            }
+            Request::Vote { room, id, answers } => {
+                let options = answers
+                    .iter()
+                    .map(|s| URL_SAFE_NO_PAD.decode(s))
+                    .collect::<std::result::Result<Vec<_>, _>>()
+                    .map_err(|_| "Invalid poll answer")?;
+                self.client
+                    .invoke(&f::messages::SendVote {
+                        peer: self.peer(room)?.into(),
+                        msg_id: id as i32,
+                        options,
+                    })
+                    .await
+                    .map_err(failure)?;
+                self.refetch(sink, room, id).await?;
+            }
+            Request::Photo(photo) => {
+                let Ok(peer) = self.peer(photo.room) else {
+                    return sink
+                        .emit(Notice::Photo(photo.generation, Err(photo::MISSING)))
+                        .await;
+                };
+                self.photos
+                    .spawn(photo.telegram(sink.clone(), self.client.clone(), peer));
+            }
+            _ => {}
         }
         Ok(())
+    }
+}
+
+impl State {
+    async fn refresh(&mut self, sink: &Sink) -> Result<()> {
+        self.refresh_folders().await?;
+        let mut dialogs = self.client.iter_dialogs();
+        let mut next = BTreeMap::new();
+        while let Some(d) = dialogs.next().await.map_err(failure)? {
+            if let Some(chat) = Chat::new(d, next.len()) {
+                next.insert(chat.listing.local, chat);
+                if next.len() == PAGE && self.chats.is_empty() {
+                    self.chats.clone_from(&next);
+                    self.publish(sink).await?;
+                }
+            }
+        }
+        for id in self.chats.keys().filter(|id| !next.contains_key(id)) {
+            self.history.remove(id);
+            if self
+                .store
+                .get::<History>(&format!("history/{id}"))
+                .map_err(|_| DB)?
+                .is_some()
+            {
+                self.store
+                    .put(&format!("history/{id}"), &History::default())
+                    .await
+                    .map_err(|_| DB)?;
+            }
+        }
+        self.chats = next;
+        self.publish(sink).await
+    }
+    async fn update(&mut self, sink: &Sink, update: Update) -> Result<()> {
+        match update {
+            Update::NewMessage(m) | Update::MessageEdited(m) => {
+                let id = local(m.peer_id());
+                if !self.chats.contains_key(&id) {
+                    self.refresh(sink).await?;
+                }
+                self.upsert(sink, id, cards::project(&m), true).await?;
+            }
+            Update::MessageDeleted(d) => {
+                // Channel IDs have their own message number space.
+                let rooms = self
+                    .chats
+                    .iter()
+                    .filter(|(_, c)| match d.channel_id() {
+                        Some(channel) => c.peer.id == PeerId::channel_unchecked(channel),
+                        None => c.peer.id.kind() != PeerKind::Channel,
+                    })
+                    .map(|(&id, _)| id)
+                    .collect::<Vec<_>>();
+                for room in rooms {
+                    self.remove(sink, room, d.messages()).await?;
+                }
+            }
+            Update::Raw(r) => match r.raw {
+                e::Update::MessageReactions(m) => {
+                    let id = local(m.peer.into());
+                    if self.history.contains_key(&id) {
+                        self.refetch(sink, id, m.msg_id as u64).await?;
+                    }
+                }
+                e::Update::MessagePoll(m) => {
+                    if let (Some(peer), Some(id)) = (m.peer, m.msg_id) {
+                        let room = local(peer.into());
+                        if self.history.contains_key(&room) {
+                            self.refetch(sink, room, id as u64).await?;
+                        }
+                    }
+                }
+                e::Update::DialogFilter(_)
+                | e::Update::DialogFilterOrder(_)
+                | e::Update::DialogFilters => {
+                    self.refresh_folders().await?;
+                    self.publish(sink).await?;
+                }
+                e::Update::ReadHistoryInbox(r) => {
+                    self.unread(sink, local(r.peer.into()), r.still_unread_count)
+                        .await?
+                }
+                e::Update::ReadChannelInbox(r) => {
+                    self.unread(
+                        sink,
+                        local(PeerId::channel_unchecked(r.channel_id)),
+                        r.still_unread_count,
+                    )
+                    .await?
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+        Ok(())
+    }
+    async fn unread(&mut self, sink: &Sink, id: u64, n: i32) -> Result<()> {
+        if let Some(chat) = self.chats.get_mut(&id) {
+            chat.listing.unread = n.max(0) as u32;
+            self.publish(sink).await?;
+        }
+        Ok(())
+    }
+}
+
+struct Connection(Client);
+impl Drop for Connection {
+    fn drop(&mut self) {
+        self.0.disconnect();
+    }
+}
+
+async fn connect(
+    state: &mut State,
+    sink: &Sink,
+    vault: &mut vault::Vault,
+    method: Login,
+    api: &(i32, Secret),
+    mut incoming: mpsc::Receiver<grammers_session::updates::UpdatesLike>,
+    mut rx: mpsc::Receiver<Request>,
+) -> Result<()> {
+    let restoring = matches!(method, Login::Restore);
+    if restoring && !state.chats.is_empty() {
+        sink.emit(Notice::Ready(Some(state.listings()))).await?;
+        sink.emit(Notice::Connection(false)).await?;
+    }
+    // Cached history stays readable while the account reconnects.
+    let client = state.client.clone();
+    let check = async {
+        loop {
+            match client.is_authorized().await {
+                Ok(ok) => return Ok(ok),
+                Err(err) if !restoring => return Err(failure(err)),
+                Err(_) => tokio::time::sleep(Duration::from_secs(4)).await,
+            }
+        }
+    };
+    tokio::pin!(check);
+    let authorized = loop {
+        tokio::select! {
+            result = &mut check => break result?,
+            Some(req) = rx.recv(), if restoring => match req {
+                Request::Open(room) | Request::Older(room) => state.cached(sink, room).await?,
+                Request::Send { room, key, .. } => {
+                    sink.receipt(room, key, None, Delivery::Failed).await?
+                }
+                Request::Lookup(req) => sink.emit(Notice::Matches(req.generation, Err(NETWORK))).await?,
+                Request::Photo(p) => sink.emit(Notice::Photo(p.generation, Err(NETWORK))).await?,
+                _ => sink.emit(Notice::Status(NETWORK)).await?,
+            }
+        }
+    };
+    if !authorized {
+        // Never reuse a previous user's cached history for a new sign-in.
+        if restoring || vault.session.is_some() {
+            return Err(EXPIRED);
+        }
+        login::sign_in(&client, &state.store, &mut incoming, sink, api, method).await?;
+    }
+    let me = client.get_me().await.map_err(failure)?;
+    let reference = me.to_ref().await.map_err(|_| DB)?.ok_or(NETWORK)?;
+    state
+        .store
+        .cache_peer(PeerInfo::User {
+            id: me.id().bare_id_unchecked(),
+            auth: Some(reference.auth),
+            bot: Some(false),
+            is_self: Some(true),
+        })
+        .await
+        .map_err(|_| DB)?;
+    if vault.session.is_none() {
+        vault.session = Some("grammers-v1".into());
+        vault.save().await?;
+    }
+    sink.emit(Notice::Ready(None)).await?;
+    sink.emit(Notice::Connection(true)).await?;
+    state.refresh(sink).await?;
+    for room in state.history.keys().copied().collect::<Vec<_>>() {
+        if state.chats.contains_key(&room) {
+            state.page(sink, room, false, None).await?;
+        }
+    }
+    let mut updates = client
+        .stream_updates(incoming, UpdatesConfiguration { catch_up: true })
+        .await
+        .map_err(|_| NETWORK)?;
+    updates.sync_update_state().await.map_err(|_| DB)?;
+    let mut checkpoint = tokio::time::Instant::now();
+    let mut publish = tokio::time::interval(Duration::from_millis(150));
+    publish.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut dialogs = tokio::time::interval(Duration::from_secs(180));
+    dialogs.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    dialogs.tick().await;
+    loop {
+        // Grammers can await peer persistence after taking a batch off the wire.
+        // Keep that future alive when a timer or a UI command wins the race.
+        let update = {
+            let next = updates.next();
+            tokio::pin!(next);
+            loop {
+                let result = tokio::select! {
+                    update = &mut next => break update.map_err(failure)?,
+                    request = rx.recv() => match request {
+                        None => return Err("Disconnected"),
+                        Some(Request::Logout) => match client.sign_out().await {
+                            Ok(_) => return Ok(()),
+                            Err(e) => Err(failure(e)),
+                        },
+                        Some(req) => state.command(sink, req).await,
+                    },
+                    _ = publish.tick(), if state.inbox_dirty => state.publish(sink).await,
+                    _ = dialogs.tick() => state.refresh(sink).await,
+                    Some(_) = state.photos.join_next() => Ok(()),
+                };
+                report(sink, result).await?;
+            }
+        };
+        report(sink, state.update(sink, update).await).await?;
+        if checkpoint.elapsed() >= Duration::from_secs(15) {
+            if state.inbox_dirty {
+                state.publish(sink).await?;
+            }
+            updates.sync_update_state().await.map_err(|_| DB)?;
+            checkpoint = tokio::time::Instant::now();
+        }
+    }
+}
+
+async fn report(sink: &Sink, result: Result<()>) -> Result<()> {
+    match result {
+        Err(EXPIRED | DB | "Window closed") => result,
+        Err(message) => sink.emit(Notice::Status(message)).await,
+        Ok(()) => Ok(()),
     }
 }
 
 pub async fn run(
     sink: &Sink,
-    vault: vault::Vault,
+    mut vault: vault::Vault,
     method: Login,
-    mut rx: mpsc::Receiver<Request>,
+    rx: mpsc::Receiver<Request>,
 ) -> Result<()> {
     let api = credentials()?;
-    let (client, mut updates) = Client::new();
-    let id = client.0;
-    td::set_log_verbosity_level(0, id)
-        .await
-        .map_err(|_| "TDLib unavailable")?;
-    let mut state = State::default();
-    let mut ready = false;
-    let mut logout = false;
-    let mut lists = vec![e::ChatList::Archive, e::ChatList::Main];
-    let mut tick = tokio::time::interval(Duration::from_millis(80));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop {
-        tokio::select! {
-            update = updates.recv() => match *update.ok_or("Telegram updates interrupted. Reconnect to refresh.")? {
-                Update::AuthorizationState(u) => match u.authorization_state {
-                    Auth::Ready => {
-                        ready = true;
-                        sink.emit(Notice::Ready(None)).await?;
-                    }
-                    Auth::LoggingOut => {
-                        ready = false;
-                        vault.clear().await?;
-                    }
-                    Auth::Closing => ready = false,
-                    Auth::Closed => {
-                        return if logout { Ok(()) } else { Err("Telegram session ended. Sign in again.") }
-                    }
-                    auth => challenge(sink, &vault, id, auth, method, &api).await?,
-                },
-                update => state.update(sink, update).await?,
-            },
-            Some(request) = rx.recv(), if ready => match request {
-                Request::Logout => match td::log_out(id).await {
-                    Ok(()) => logout = true,
-                    Err(error) => report(sink, error).await?,
-                },
-                other => state.command(sink, id, other).await?,
-            },
-            _ = tick.tick(), if ready => {
-                state.publish(sink).await?;
-                // Drain queued changes before requesting another page.
-                if updates.is_empty()
-                    && let Some(list) = lists.last()
-                    && let Err(error) = td::load_chats(Some(list.clone()), 100, id).await
-                {
-                    if error.code != 429 { lists.pop(); }
-                    if error.code != 404 { report(sink,error).await?; }
-                }
-            }
-        }
+    let path = vault.path()?.join("telegram.redb");
+    if matches!(method, Login::Restore) && !path.is_file() {
+        return Err("Saved Telegram database is missing. Sign in again.");
     }
+    let key = Secret::new(vault.key.clone());
+    let db_path = path.clone();
+    let store = Arc::new(
+        tokio::task::spawn_blocking(move || Store::open(&db_path, &key))
+            .await
+            .map_err(|_| DB)?
+            .map_err(|_| DB)?,
+    );
+    let chats = store.get("inbox").map_err(|_| DB)?.unwrap_or_default();
+    let params = grammers_client::sender::ConnectionParams {
+        app_version: format!("Uvvy {}", env!("CARGO_PKG_VERSION")),
+        updates_channel_capacity: std::num::NonZeroUsize::new(4096).unwrap(),
+        ..Default::default()
+    };
+    let SenderPool {
+        runner,
+        handle,
+        updates,
+    } = SenderPool::with_configuration(store.clone(), api.0, params);
+    let connection = Connection(Client::new(handle));
+    let task = tokio::spawn(runner.run());
+    let mut state = State {
+        client: connection.0.clone(),
+        store,
+        chats,
+        history: BTreeMap::new(),
+        inbox_dirty: false,
+        filters: vec![],
+        photos: tokio::task::JoinSet::new(),
+    };
+    let result = Box::pin(connect(
+        &mut state, sink, &mut vault, method, &api, updates, rx,
+    ))
+    .await;
+    state.photos.shutdown().await;
+    drop(state);
+    drop(connection);
+    let _ = task.await;
+    if result.is_ok() || result == Err(EXPIRED) {
+        vault.clear().await?;
+        std::fs::remove_file(path).map_err(|_| DB)?;
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(embed_telegram)]
     #[test]
-    fn embedded_pair_works_without_runtime_environment() {
-        assert!(
-            parse_credentials(
-                Some(env!("TELEGRAM_API_ID")),
-                Some(env!("TELEGRAM_API_HASH"))
-            )
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn application_credentials_require_a_complete_valid_pair() {
-        let hash = "a".repeat(32);
-        assert!(parse_credentials(None, Some(&hash)).is_err());
-        assert!(parse_credentials(Some("123"), None).is_err());
-        assert!(parse_credentials(Some("-1"), Some(&hash)).is_err());
-        assert!(parse_credentials(Some("123"), Some("wrong")).is_err());
-        assert_eq!(parse_credentials(Some("123"), Some(&hash)).unwrap().0, 123);
-    }
-
-    #[tokio::test]
-    async fn restore_does_not_start_a_new_telegram_login() {
-        let mailbox = syna::messaging::Looper::new(8, || {});
+    fn closing_the_window_stops_the_telegram_runner() {
+        let mut app = Inbox::new().unwrap();
+        app.enable_live().unwrap();
+        let mut window = host::Window::new(app, || {});
+        let live = window.app.live.as_mut().unwrap();
         let account = ACCOUNTS[0];
-        let sink = Sink {
-            session: Session {
-                account,
-                generation: 1,
-            },
-            address: mailbox.messenger(),
-        };
-        let vault = vault::Vault::open(account, false).await.unwrap().unwrap();
-        let api = (1, Secret::new("synthetic".into()));
-        let result = challenge(
-            &sink,
-            &vault,
-            0,
-            Auth::WaitPhoneNumber,
-            Login::Restore,
-            &api,
-        )
-        .await;
-        assert!(result.is_err());
-        assert!(!mailbox.pending());
-    }
-
-    #[test]
-    fn short_history_pages_continue_until_the_cursor_stops() {
-        let mut h = History::default();
-        for page in [vec![90], vec![87], vec![86, 82, 80]] {
-            h.advance(page.into_iter());
-            assert!(!h.exhausted);
-        }
-        assert_eq!(h.cursor, 80);
-        h.advance([80].into_iter());
-        assert!(h.exhausted);
-    }
-
-    #[tokio::test]
-    async fn edit_and_delete_apply_to_the_right_chat_and_ignore_cache_eviction() {
-        let mailbox = syna::messaging::Looper::new(8, || {});
-        let sink = Sink {
-            session: Session {
-                account: ACCOUNTS[0],
-                generation: 1,
-            },
-            address: mailbox.messenger(),
-        };
-        let mut state = State::default();
-        for room in [-1, 2] {
-            state
-                .history
-                .entry(room)
-                .or_default()
-                .messages
-                .insert(7, Message::text(7, "before"));
-        }
-        let edit = Update::MessageContent(t::UpdateMessageContent {
-            chat_id: -1,
-            message_id: 7,
-            new_content: e::MessageContent::MessageText(t::MessageText {
-                text: t::FormattedText {
-                    text: "after".into(),
-                    entities: vec![],
+        let (tx, _rx) = mpsc::channel(8);
+        let (cancel, stop) = oneshot::channel();
+        live.links.insert(
+            account,
+            Link {
+                session: Session {
+                    account,
+                    generation: 1,
                 },
-                link_preview: None,
-                link_preview_options: None,
-            }),
-        });
-        state.update(&sink, edit).await.unwrap();
-        let delete = |from_cache: bool| {
-            Update::DeleteMessages(t::UpdateDeleteMessages {
-                chat_id: -1,
-                message_ids: vec![7],
-                is_permanent: !from_cache,
-                from_cache,
-            })
-        };
-        state.update(&sink, delete(true)).await.unwrap();
-        assert_eq!(state.history[&-1].messages[&7].body.summary(), "after");
-        state.update(&sink, delete(false)).await.unwrap();
-        assert!(state.history[&-1].messages.is_empty());
-        assert_eq!(state.history[&2].messages[&7].body.summary(), "before");
-    }
-
-    #[test]
-    fn login_burst_preserves_order_and_does_not_block_another_client() {
-        let mut routes = Routes::default();
-        let mut first = routes.subscribe(1);
-        let mut second = routes.subscribe(2);
-        let ready = || {
-            Update::AuthorizationState(t::UpdateAuthorizationState {
-                authorization_state: Auth::Ready,
-            })
-        };
-
-        // While the first account is awaiting a TDLib reply, its initial
-        // sync can run ahead of the consumer by more than 4096 updates.
-        for id in 1..=5000 {
-            routes.dispatch(
+                tx,
+                ready: true,
+                restoring: false,
+                status: "",
+                cancel: Some(cancel),
+            },
+        );
+        let (done, finish) = std::sync::mpsc::channel();
+        live.runtime.spawn(async move {
+            let SenderPool {
+                runner,
+                handle,
+                updates: _updates,
+            } = SenderPool::new(
+                Arc::new(grammers_session::storages::MemorySession::default()),
                 1,
-                Update::ChatReadInbox(t::UpdateChatReadInbox {
-                    chat_id: 42,
-                    last_read_inbox_message_id: id,
-                    unread_count: 0,
-                }),
             );
+            let connection = Connection(Client::new(handle));
+            let running = tokio::spawn(runner.run());
+            stop.await.unwrap();
+            drop(connection);
+            running.await.unwrap();
+            done.send(()).unwrap();
+        });
+        let mut clipboard = host::MemoryClipboard::default();
+        for event in [Event::CloseRequested, Event::Closing] {
+            window.event(event, Duration::ZERO, &mut clipboard);
         }
-        routes.dispatch(1, ready());
-        routes.dispatch(2, ready());
-        assert_eq!(*second.try_recv().unwrap(), ready());
-
-        for id in 1..=5000 {
-            let Update::ChatReadInbox(update) = *first.try_recv().unwrap() else {
-                panic!("unexpected update at {id}");
-            };
-            assert_eq!(update.last_read_inbox_message_id, id);
-        }
-        assert_eq!(*first.try_recv().unwrap(), ready());
-        drop(first);
-        routes.dispatch(1, ready());
-        assert!(!routes.clients.contains_key(&1));
-        assert!(routes.clients.contains_key(&2));
+        finish.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[tokio::test]
-    async fn two_clients_route_updates_and_close_independently_before_auth() {
-        let (a, mut first) = Client::new();
-        let (b, mut second) = Client::new();
-        td::set_log_verbosity_level(0, a.0).await.unwrap();
-        let (x, y) = tokio::join!(
-            td::get_authorization_state(a.0),
-            td::get_authorization_state(b.0)
+    async fn cached_channel_and_messages_survive_a_restart() {
+        let path = std::env::temp_dir().join(format!("uvvy-{}.redb", uuid::Uuid::new_v4()));
+        let peer = PeerRef {
+            id: PeerId::channel_unchecked(78),
+            auth: Default::default(),
+        };
+        let room = local(peer.id);
+        let chat = Chat {
+            peer,
+            listing: Listing {
+                local: room,
+                name: "test".into(),
+                preview: "hello".into(),
+                access: Access::ReadOnly,
+                unread: 2,
+                rank: 5,
+                folders: vec!["News".into()],
+                meta: search::Metadata::default(),
+            },
+            last: 90,
+        };
+        let mut history = History::default();
+        history.merge(0, vec![Message::text(90, "hello")]);
+        let key = format!("history/{room}");
+        let store = Store::open(&path, "test").unwrap();
+        store
+            .put("inbox", &BTreeMap::from([(room, chat)]))
+            .await
+            .unwrap();
+        store.put(&key, &history.snapshot()).await.unwrap();
+        drop(store);
+        let store = Store::open(&path, "test").unwrap();
+        let chats = store.get::<BTreeMap<u64, Chat>>("inbox").unwrap().unwrap();
+        assert_eq!(chats[&room].peer, peer);
+        assert_eq!(chats[&room].listing.folders, ["News"]);
+        let restored = store.get::<History>(&key).unwrap().unwrap();
+        assert_eq!(restored.messages[&90].body.summary(), "hello");
+        drop(store);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_account_stops_only_its_sender_pool() {
+        let create = || {
+            let SenderPool {
+                runner,
+                handle,
+                updates,
+            } = SenderPool::new(
+                Arc::new(grammers_session::storages::MemorySession::default()),
+                1,
+            );
+            (
+                Connection(Client::new(handle)),
+                tokio::spawn(runner.run()),
+                updates,
+            )
+        };
+        let (a, first, _a) = create();
+        let (b, second, _b) = create();
+        drop(a);
+        tokio::time::timeout(Duration::from_secs(2), first)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!second.is_finished());
+        drop(b);
+        tokio::time::timeout(Duration::from_secs(2), second)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    #[test]
+    fn refreshing_history_removes_deleted_messages_and_bounds_disk_state() {
+        let mut h = History::default();
+        let page = |a: u64, b: u64| (a..=b).map(|id| Message::text(id, "test")).collect();
+        for end in (1..=6).rev().map(|n| n * 50) {
+            h.merge(if end == 300 { 0 } else { end + 1 }, page(end - 49, end));
+        }
+        assert_eq!(h.messages.len(), 300);
+        let cached = h.snapshot();
+        assert_eq!(cached.messages.len(), 200);
+        assert_eq!(cached.messages.keys().next(), Some(&101));
+        h.merge(
+            0,
+            page(252, 301)
+                .into_iter()
+                .filter(|m| m.id != 275)
+                .chain([Message::text(251, "edited")])
+                .collect(),
         );
-        for state in [x, y] {
-            assert!(matches!(state.unwrap(), Auth::WaitTdlibParameters));
-        }
-        for rx in [&mut first, &mut second] {
-            while !matches!(*rx.recv().await.unwrap(), Update::AuthorizationState(_)) {}
-        }
-        td::close(a.0).await.unwrap();
-        assert!(matches!(
-            td::get_authorization_state(b.0).await.unwrap(),
-            Auth::WaitTdlibParameters
-        ));
-        td::close(b.0).await.unwrap();
+        assert!(!h.messages.contains_key(&275));
+        assert_eq!(h.messages[&251].body.summary(), "edited");
+        assert_eq!(h.messages.len(), 300);
     }
 }

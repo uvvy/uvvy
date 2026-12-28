@@ -284,7 +284,7 @@ pub const BAR: &str = "ui/composer.syna";
 pub const MESSAGE: &str = "ui/message.syna";
 
 pub fn thread_registry(path: &str) -> Arc<Registry<()>> {
-    use Type::{Bool, Text};
+    use Type::{Bool, Number, Text};
     let mut r = Registry::default();
     r.component::<Ink<false>>();
     r.component::<Chip>();
@@ -318,7 +318,23 @@ pub fn thread_registry(path: &str) -> Arc<Registry<()>> {
                 ("mine", Bool),
                 ("quote", Text),
                 ("quoted", Bool),
-                ("photo", Bool),
+                ("longStatus", Bool),
+                ("bodyTop", Number),
+            ],
+        );
+        r.collection(
+            "message.tiles",
+            &[
+                ("id", Type::Id),
+                ("left", Number),
+                ("top", Number),
+                ("width", Number),
+                ("height", Number),
+                ("x", Number),
+                ("y", Number),
+                ("w", Number),
+                ("h", Number),
+                ("status", Text),
             ],
         );
     }
@@ -335,19 +351,62 @@ pub fn labels<const N: usize>(group: &str, values: [(&str, String); N]) -> Model
     }
 }
 
-pub fn message(c: &crate::workflow::Card) -> Model {
+pub fn message(c: &crate::workflow::Card, width: f32, previews: &crate::inline::Previews) -> Model {
+    let tiles = c
+        .tiles
+        .iter()
+        .enumerate()
+        .map(|(index, tile)| {
+            let rect = c.tile_rect(index, width);
+            let (w, h, status) = if let Some(bitmap) = previews.images.get(&tile.id) {
+                let w = f32::from(bitmap.width);
+                let h = f32::from(bitmap.height);
+                let scale = (rect.size.width / w).min(rect.size.height / h);
+                (w * scale, h * scale, "")
+            } else {
+                (
+                    rect.size.width,
+                    rect.size.height,
+                    previews
+                        .failed
+                        .get(&tile.id)
+                        .copied()
+                        .unwrap_or("Loading preview…"),
+                )
+            };
+            [
+                ("id".into(), Expr::Id(tile.id)),
+                ("left".into(), Expr::Number(20. + rect.x)),
+                ("top".into(), Expr::Number(rect.y)),
+                ("width".into(), Expr::Number(rect.size.width)),
+                ("height".into(), Expr::Number(rect.size.height)),
+                ("x".into(), Expr::Number((rect.size.width - w) / 2.)),
+                ("y".into(), Expr::Number((rect.size.height - h) / 2.)),
+                ("w".into(), Expr::Number(w)),
+                ("h".into(), Expr::Number(h)),
+                ("status".into(), Expr::Text(status.into())),
+            ]
+            .into()
+        })
+        .collect();
+    let detail = if c.tiles.len() > 1 {
+        format!("Album · {}  {}", c.tiles.len(), c.detail)
+    } else {
+        c.detail.clone()
+    };
     Model {
         values: [
             ("message.author".into(), Expr::Text(c.author.clone())),
             ("message.body".into(), Expr::Text(c.body.clone())),
-            ("message.detail".into(), Expr::Text(c.detail.clone())),
+            ("message.longStatus".into(), Expr::Bool(detail.len() > 10)),
+            ("message.detail".into(), Expr::Text(detail)),
             ("message.mine".into(), Expr::Bool(c.author == "You")),
             ("message.quoted".into(), Expr::Bool(!c.reply.is_empty())),
             ("message.quote".into(), Expr::Text(c.reply.clone())),
-            ("message.photo".into(), Expr::Bool(c.media)),
+            ("message.bodyTop".into(), Expr::Number(c.body_top(width))),
         ]
         .into(),
-        ..Default::default()
+        collections: [("message.tiles".into(), tiles)].into(),
     }
 }
 
@@ -376,14 +435,30 @@ pub fn validate_thread(doc: &Document, path: &str) -> Result<(), String> {
             vec!["body", "author", "status"],
             [false, true]
                 .map(|media| {
-                    message(&crate::workflow::Card {
-                        key: 1,
-                        body: "Test".into(),
-                        author: "You".into(),
-                        detail: "".into(),
-                        reply: if media { "".into() } else { "Quote".into() },
-                        media,
-                    })
+                    message(
+                        &crate::workflow::Card {
+                            key: 1,
+                            body: "Test".into(),
+                            spans: vec![],
+                            actions: vec![],
+                            author: "You".into(),
+                            detail: "".into(),
+                            reply: if media { "".into() } else { "Quote".into() },
+                            tiles: if media {
+                                vec![crate::inline::Tile {
+                                    key: 1,
+                                    id: 1,
+                                    album: 0,
+                                    dimensions: None,
+                                    caption: 0..4,
+                                }]
+                            } else {
+                                vec![]
+                            },
+                        },
+                        320.,
+                        &Default::default(),
+                    )
                 })
                 .into(),
         )

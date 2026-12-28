@@ -591,3 +591,105 @@ fn narrow_search_can_label_save_and_reopen_from_keyboard() {
     d.press(NamedKey::Enter);
     assert_eq!(d.flow.active, Some(d.chats[&1].target));
 }
+
+#[test]
+fn rich_cards_poll_reaction_copy_and_album_navigation() {
+    use syna::edit::Clipboard;
+    let mut d = Driver::new(WIDE);
+    d.open(1);
+    d.tick();
+    d.timeline.list.apply(ListAction::Select(95));
+    let offset = d.timeline.list.row_top(93).unwrap();
+    d.timeline.list.apply(ListAction::Scroll(offset));
+    d.paint();
+    d.capture("rich-cards");
+    let id = d.flow.active.unwrap();
+    let body = d.timeline.cards[&95].entity(&["body"]).unwrap();
+    let bounds = d.ui.accessible_bounds(body).unwrap();
+    d.click([bounds.x + 32., bounds.y + 30.]);
+    let poll = |d: &Driver| match &d.accounts.store.room(id).unwrap().messages[&95].body {
+        domain::Body::Poll(p) => p
+            .choices
+            .iter()
+            .map(|c| (c.chosen, c.votes))
+            .collect::<Vec<_>>(),
+        _ => panic!(),
+    };
+    assert_eq!(poll(&d)[0], (true, Some(3)));
+    d.card_action(rich::Action::Vote(1));
+    assert_eq!(&poll(&d)[..2], &[(false, Some(2)), (true, Some(5))]);
+    d.card_action(rich::Action::React);
+    d.paint();
+    d.ctrl("c");
+    assert!(d.clipboard.read().unwrap().contains("👍"));
+    d.timeline.list.apply(ListAction::Select(93));
+    d.ctrl("o");
+    d.paint();
+    assert_eq!(d.gallery.current, Some((id, 93)));
+    d.capture("album");
+    d.press(NamedKey::ArrowLeft);
+    assert_eq!(d.gallery.current, Some((id, 92)));
+    d.press(NamedKey::Escape);
+    assert!(d.gallery.current.is_none());
+    assert_eq!(d.timeline.list.selected(), Some(93));
+}
+
+#[test]
+fn forwarding_requires_the_same_session_and_confirmation() {
+    let mut d = Driver::new(WIDE);
+    d.open(1);
+    d.timeline.list.apply(ListAction::Select(98));
+    let source = d.flow.active.unwrap();
+    let next = d
+        .chats
+        .values()
+        .find(|c| {
+            c.target.session == source.session
+                && c.key != 1
+                && d.accounts.store.room(c.target).unwrap().access == domain::Access::Member
+        })
+        .unwrap()
+        .key;
+    d.forward_action();
+    d.open(3);
+    assert!(d.flow.active.is_none());
+    d.open(next);
+    let dest = d.flow.active.unwrap();
+    assert!(d.flow.rooms[&dest].sends.is_empty());
+    d.forward_action();
+    assert!(
+        d.flow.rooms[&dest]
+            .sends
+            .last()
+            .unwrap()
+            .text
+            .contains("coffee")
+    );
+    assert!(d.forward.is_none());
+}
+
+#[test]
+fn album_tiles_open_independently_and_replies_target_the_clicked_photo() {
+    for size in [SIZE, WIDE] {
+        let mut d = Driver::new(size);
+        d.open(1);
+        d.timeline.list.apply(ListAction::Select(93));
+        let offset = d.timeline.list.row_top(93).unwrap();
+        d.timeline.list.apply(ListAction::Scroll(offset));
+        d.paint();
+        let target = d.flow.active.unwrap();
+        assert!(d.timeline.list.row_top(92).is_none());
+        for id in [93, 92] {
+            let pixels = d.timeline.cards[&93]
+                .entity(&[&id.to_string(), "pixels"])
+                .unwrap();
+            assert!(d.ui.world.resolve(pixels, PaintStyle::BITMAP).is_some());
+            d.button(pixels);
+            assert_eq!(d.gallery.current, Some((target, id)));
+            d.press(NamedKey::Escape);
+            assert_eq!(d.timeline.selected_message(), Some(id));
+        }
+        d.action();
+        assert_eq!(d.flow.rooms[&target].reply, Some(92));
+    }
+}

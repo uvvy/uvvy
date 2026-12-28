@@ -19,7 +19,7 @@ pub fn message_fields<'a>(
         thread: message.thread_root.or(Some(message.id)),
         timestamp: message.timestamp,
         tags: labels,
-        media: if message.has_photo {
+        media: if message.has_photo && message.media.is_empty() {
             "photo"
         } else if message.media.is_empty() {
             "text"
@@ -328,7 +328,10 @@ impl Inbox {
             };
             for m in room.ordered().rev() {
                 let body = match &m.body {
-                    domain::Body::Text(s) => s,
+                    domain::Body::Text(_)
+                    | domain::Body::Formatted(_)
+                    | domain::Body::Media(_)
+                    | domain::Body::Poll(_) => m.body.summary(),
                     domain::Body::Unsupported if !m.media.is_empty() => &m.media,
                     _ => continue,
                 };

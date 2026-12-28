@@ -1,8 +1,11 @@
 #![cfg_attr(feature = "live", recursion_limit = "256")]
 mod cache_bench;
+mod card_actions;
 mod cli;
 mod domain;
 mod fixtures;
+mod gallery;
+mod inline;
 mod interaction;
 #[cfg(feature = "live")]
 mod live;
@@ -10,6 +13,7 @@ mod model;
 #[cfg(test)]
 mod product_test;
 mod replay;
+mod rich;
 mod search;
 mod session;
 mod timeline;
@@ -60,13 +64,46 @@ fn fill(ui: &mut Ui, entity: Entity, color: u32) {
         .unwrap();
 }
 
-fn fonts() -> Text {
-    Text::new([Arc::<[u8]>::from(dejavu::sans::regular())], 1024 * 1024).unwrap()
+fn bundled_fonts() -> Vec<Arc<[u8]>> {
+    vec![
+        primary(),
+        dejavu::sans::bold().into(),
+        dejavu::sans::oblique().into(),
+        dejavu::sans::bold_oblique().into(),
+        dejavu::sans_mono::regular().into(),
+    ]
+}
+
+fn desktop_fonts() -> Vec<Arc<[u8]>> {
+    let mut stack = bundled_fonts();
+    syna_host_winit::extend_system_fonts(
+        &mut stack,
+        &[
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Segoe UI Emoji",
+            "emoji",
+            "Noto Sans Symbols 2",
+            "Noto Sans Symbols",
+            "Noto Sans Devanagari",
+            "Noto Sans Bengali",
+            "Noto Sans Thai",
+            "Noto Sans Tamil",
+            "Noto Sans Armenian",
+            "Noto Sans Georgian",
+        ],
+        24 * 1024 * 1024,
+    );
+    stack
+}
+
+fn primary() -> Arc<[u8]> {
+    dejavu::sans::regular().into()
 }
 
 enum Mail {
     SettingsSaved(bool),
-    Fixture(Packet),
+    Fixture(Box<Packet>),
     #[cfg(feature = "live")]
     Live(domain::Session, Box<live::Notice>),
 }
@@ -78,6 +115,8 @@ struct Inbox {
     root: Container,
     left: Container,
     timeline: Timeline,
+    gallery: gallery::Gallery,
+    forward: Option<card_actions::Forward>,
     flow: Workflow,
     cursor: [f32; 2],
     pressed: Option<Entity>,
@@ -106,16 +145,21 @@ struct Inbox {
 
 impl Inbox {
     fn new() -> Result<Self, String> {
+        Self::with_fonts(&bundled_fonts())
+    }
+
+    fn with_fonts(stack: &[Arc<[u8]>]) -> Result<Self, String> {
+        let engine = || Text::new(stack.iter().cloned(), 1024 * 1024);
         let template = include!(concat!(env!("OUT_DIR"), "/chat-card.rs"));
         let heading = include!(concat!(env!("OUT_DIR"), "/header.rs"));
         view::validate(&template, true)?;
         view::validate(&heading, false)?;
         let mut ui = Ui::default();
-        ui.layout.set_text(fonts(), 1.);
+        ui.layout.set_text(engine()?, 1.);
         let shell = ui.container(Absolute::default());
         let root = shell.child(&mut ui, Flex::default());
         fill(&mut ui, root.0, BASE);
-        let timeline = Timeline::new(&mut ui, shell)?;
+        let timeline = Timeline::new(&mut ui, shell, engine()?)?;
         let banner = root.child(&mut ui, Stack::default());
         fill(&mut ui, banner.0, 0x101725ff);
         ui.world
@@ -140,7 +184,10 @@ impl Inbox {
             .unwrap();
         let (accounts, chats) = fixtures::Accounts::mixed();
         list.replace(chats.keys().map(|&key| (key, ROW)));
+        let gallery = gallery::Gallery::new(&mut ui, shell);
         let mut app = Self {
+            gallery,
+            forward: None,
             #[cfg(feature = "live")]
             live: None,
             finder: search::Finder::default(),
@@ -245,6 +292,16 @@ impl Inbox {
         let keys: Vec<_> = self
             .chats
             .values()
+            .filter(|chat| {
+                self.forward.as_ref().is_none_or(|f| {
+                    f.from.session == chat.target.session
+                        && self
+                            .accounts
+                            .store
+                            .room(chat.target)
+                            .is_some_and(|room| room.access == domain::Access::Member)
+                })
+            })
             .filter(|chat| match self.flow.folder {
                 1 => chat.unread > 0,
                 2 => !chat.draft.is_empty(),
@@ -424,8 +481,10 @@ impl Inbox {
         // A fixture producer is already on the owner thread. If the
         // mailbox is full, the per-session sequencer can stage it directly.
         if let Some(address) = &self.address {
-            if let Err(SendError::Full(Mail::Fixture(event))) = address.send(Mail::Fixture(event)) {
-                self.receive(event)
+            if let Err(SendError::Full(Mail::Fixture(event))) =
+                address.send(Mail::Fixture(Box::new(event)))
+            {
+                self.receive(*event)
             }
         } else {
             self.receive(event)
@@ -443,6 +502,7 @@ impl Inbox {
         let selected = self.list.selected();
         if self.dirty || self.shown != selected {
             let source = match selected {
+                _ if self.forward.is_some() => "Forward to… · Esc cancels".into(),
                 Some(key) => self.chats[&key].source(),
                 #[cfg(feature = "live")]
                 None if self.live.as_ref().is_some_and(live::Live::restoring) => {
@@ -511,6 +571,16 @@ impl Inbox {
             );
         }
         #[cfg(feature = "live")]
+        if let (Some(target), Some(live)) = (self.flow.active, &mut self.live) {
+            let visible = if live.open || self.finder.open() || self.gallery.current.is_some() {
+                Vec::new()
+            } else {
+                self.timeline.visible_photos()
+            };
+            self.timeline.previews.request(&visible, target, live);
+        }
+        self.gallery.draw(ui, &mut frame, self.size, &self.accounts);
+        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             live.draw(ui, &mut frame, self.size);
         }
@@ -563,7 +633,7 @@ impl Inbox {
 impl Handler<Mail, HostContext<'_>> for Inbox {
     fn handle(&mut self, mail: Mail, host: &mut HostContext<'_>) {
         match mail {
-            Mail::Fixture(packet) => self.receive(packet),
+            Mail::Fixture(packet) => self.receive(*packet),
             Mail::SettingsSaved(ok) => self.finder.save_failed = !ok,
             #[cfg(feature = "live")]
             Mail::Live(session, notice) => self.notice(session, *notice),
@@ -672,13 +742,14 @@ fn main() -> Result<(), String> {
         }
         _ => {}
     }
-    let mut app = Inbox::new()?;
     if matches!(mode, cli::Mode::Headless) {
+        let mut app = Inbox::new()?;
         app.draw(Duration::ZERO);
         let pixels =
             syna::render::cpu_frame(app.extractor.scene(), SIZE.width as u16, SIZE.height as u16);
         return std::fs::write("inbox.png", pixels.into_png().unwrap()).map_err(|e| e.to_string());
     }
+    let mut app = Inbox::with_fonts(&desktop_fonts())?;
     #[cfg(feature = "live")]
     if matches!(mode, cli::Mode::Live) {
         if !cfg!(target_os = "linux") {

@@ -96,7 +96,7 @@ impl Inbox {
 
     pub fn find_next(&mut self, back: bool) {
         if let Some(key) = self.flow.search.as_mut().and_then(|s| s.step(back)) {
-            self.timeline.list.apply(ListAction::Select(key));
+            self.timeline.select_message(key);
         }
     }
 
@@ -109,14 +109,14 @@ impl Inbox {
             }
             search.query = text.to_owned();
             search.update(
-                &self.timeline.items,
+                &self.flow.rooms[&id].project(self.accounts.store.room(id).unwrap()),
                 self.accounts.store.room(id).unwrap(),
                 &self.chats[&self.accounts.rows[&id]],
                 &self.flow.rooms[&id],
                 &self.finder,
             );
             if let Some(&key) = search.hits.first() {
-                self.timeline.list.apply(ListAction::Select(key));
+                self.timeline.select_message(key);
             } else {
                 search.origin.restore(&mut self.timeline.list);
             }
@@ -227,9 +227,13 @@ impl Inbox {
 
     fn pointer(&mut self, p: [f32; 2], down: bool, host: &mut HostContext<'_>) {
         let hit = self.hit(p);
+        self.timeline.copied_link = false;
         if down {
             self.selecting = false;
             self.pressed = hit.map(|(e, _)| e);
+        }
+        if !down && (hit.is_some() || (self.left_visible() && p[0] < self.left_width())) {
+            self.timeline.end_drag();
         }
         if let Some((id, key)) = hit {
             if !down && self.pressed.take() == Some(id) {
@@ -269,20 +273,25 @@ impl Inbox {
             } else {
                 0.
             };
-            if self
-                .timeline
-                .list
-                .pointer([p[0] - x, p[1] - timeline::TOP], down)
-                .is_some()
-                && self.flow.search.is_none()
-            {
+            let point = [p[0] - x, p[1] - timeline::TOP];
+            let action = self.timeline.select_text(point, down, !down);
+            if self.timeline.list.pointer(point, down).is_some() && self.flow.search.is_none() {
                 self.focus(Focus::History);
+                if let Some(rich::Action::Link(url)) = action {
+                    self.timeline.copied_link = host.clipboard.write(&url);
+                } else if let Some(action) = action {
+                    self.card_action(action);
+                }
             }
         }
     }
 
     fn history(&mut self, action: ListAction) {
+        let previous = self.timeline.list.selected();
         self.timeline.list.apply(action);
+        if previous != self.timeline.list.selected() {
+            self.timeline.member = None;
+        }
         if self.timeline.list.offset() == 0. {
             self.load_older();
         }
@@ -304,10 +313,46 @@ impl Inbox {
     ) {
         use NamedKey::*;
         let shortcut = mods.control || mods.meta;
+        if self.flow.focus == Focus::History
+            && !repeat
+            && mods.alt
+            && let Key::Character(letter) = &key
+            && let Ok(i) = letter.parse::<usize>()
+            && i > 0
+        {
+            self.card_action(rich::Action::Vote(i - 1));
+            return;
+        }
         if let Key::Character(letter) = &key
             && shortcut
         {
             match letter.to_lowercase().as_str() {
+                "f" if mods.shift && self.flow.focus == Focus::History => {
+                    if !repeat {
+                        self.forward_action();
+                    }
+                    return;
+                }
+                "s" if mods.shift && self.flow.focus == Focus::History => {
+                    if !repeat {
+                        self.card_action(rich::Action::Reveal);
+                    }
+                    return;
+                }
+                "o" if self.flow.focus == Focus::History => {
+                    self.card_action(rich::Action::Photo);
+                    return;
+                }
+                "c" if self.flow.focus == Focus::History => {
+                    self.timeline.copy_message(host.clipboard);
+                    return;
+                }
+                "r" if self.flow.focus == Focus::History && mods.shift => {
+                    if !repeat {
+                        self.card_action(rich::Action::React);
+                    }
+                    return;
+                }
                 "k" | "f" if letter.eq_ignore_ascii_case("k") || self.flow.active.is_none() => {
                     self.show_search(search::Scope::All);
                     return;
@@ -347,6 +392,10 @@ impl Inbox {
                         state.fail_next = named == F7;
                         state.lose_receipt = named == F8;
                     }
+                    return;
+                }
+                Escape if self.forward.is_some() => {
+                    self.cancel_forward();
                     return;
                 }
                 Escape if self.flow.search.is_some() => {
@@ -436,6 +485,10 @@ impl Inbox {
     }
 
     pub fn interact(&mut self, event: Event, host: &mut HostContext<'_>) {
+        if self.gallery_input(&event) {
+            host.request_redraw();
+            return;
+        }
         #[cfg(feature = "live")]
         if (!self.finder.open()
             || self.live.as_ref().is_some_and(|l| l.open)
@@ -504,7 +557,21 @@ impl Inbox {
                             .field
                             .point(&mut self.ui, position, true, host.clipboard);
                     }
+                    PointerChange::Move if self.timeline.selection.is_some() => {
+                        let x = if self.split() {
+                            self.left_width() + 1.
+                        } else {
+                            0.
+                        };
+                        self.timeline.select_text(
+                            [position[0] - x, position[1] - timeline::TOP],
+                            false,
+                            false,
+                        );
+                    }
                     PointerChange::Cancel => {
+                        self.timeline.selection = None;
+                        self.timeline.dirty = true;
                         self.selecting = false;
                         self.pressed = None;
                     }
@@ -553,6 +620,10 @@ impl Inbox {
             live.provide(&self.ui, window);
             return;
         }
+        if self.gallery.current.is_some() {
+            self.gallery.provide(&self.ui, window);
+            return;
+        }
         if self.finder.open() {
             self.finder.provide(&self.ui, window);
             return;
@@ -586,6 +657,9 @@ impl Inbox {
                     .list
                     .accessibility(&self.ui, state, &source, "Message", "messages", None),
             );
+            for (entity, _, description) in timeline.media_buttons() {
+                trees.push(self.ui.accessible_button(entity, description, None));
+            }
             if (self.writable() || self.flow.search.is_some())
                 && let Some(field) = timeline.field.accessibility(&self.ui)
             {
@@ -618,6 +692,17 @@ impl Inbox {
     }
 
     fn access(&mut self, request: a11y::Request, host: &mut HostContext<'_>) {
+        if request.action == a11y::Action::Click
+            && let Some((_, key, _)) = self
+                .timeline
+                .media_buttons()
+                .into_iter()
+                .find(|(owner, _, _)| *owner == request.owner)
+        {
+            self.timeline.select_message(key);
+            self.card_action(rich::Action::Photo);
+            return;
+        }
         if request.action == a11y::Action::Click
             && let Some((_, key, _)) = self
                 .controls()

@@ -1,8 +1,5 @@
-use std::collections::BTreeSet;
-use tdlib_rs::{
-    enums::{AuthorizationState as Auth, Update},
-    functions as td,
-};
+use grammers_client::{Client, SenderPool, session::storages::MemorySession};
+use std::sync::Arc;
 
 async fn matrix(url: &str) {
     let client = matrix_sdk::Client::builder()
@@ -21,43 +18,20 @@ async fn matrix(url: &str) {
 
 #[tokio::main]
 async fn main() {
-    let a = tdlib_rs::create_client();
-    let b = tdlib_rs::create_client();
-    assert_ne!(a, b);
-    let pump = std::thread::spawn(move || {
-        let mut closed = BTreeSet::new();
-        let mut waiting = BTreeSet::new();
-        while closed.len() < 2 {
-            if let Some((Update::AuthorizationState(update), id)) = tdlib_rs::receive() {
-                assert!(id == a || id == b);
-                println!("client {} {:?}", id, update.authorization_state);
-                match update.authorization_state {
-                    Auth::WaitTdlibParameters => {
-                        waiting.insert(id);
-                    }
-                    Auth::Closed => {
-                        closed.insert(id);
-                    }
-                    _ => {}
-                }
-            }
-        }
-        assert_eq!(waiting, BTreeSet::from([a, b]));
-    });
+    let mut tasks = vec![];
+    for _ in 0..2 {
+        let SenderPool { runner, handle, .. } =
+            SenderPool::new(Arc::new(MemorySession::default()), 1);
+        tasks.push((Client::new(handle), tokio::spawn(runner.run())));
+    }
+    let (a, first) = tasks.pop().unwrap();
+    a.disconnect();
+    first.await.unwrap();
+    assert!(!tasks[0].1.is_finished());
     let url = std::env::args().nth(1).unwrap();
-    let (x, y, ()) = tokio::join!(
-        td::get_authorization_state(a),
-        td::get_authorization_state(b),
-        matrix(&url)
-    );
-    assert!(matches!(x.unwrap(), Auth::WaitTdlibParameters));
-    assert!(matches!(y.unwrap(), Auth::WaitTdlibParameters));
-    td::close(a).await.unwrap();
-    assert!(matches!(
-        td::get_authorization_state(b).await.unwrap(),
-        Auth::WaitTdlibParameters
-    ));
-    td::close(b).await.unwrap();
-    pump.join().unwrap();
-    println!("Independent cancellation and shutdown OK");
+    matrix(&url).await;
+    let (b, second) = tasks.pop().unwrap();
+    b.disconnect();
+    second.await.unwrap();
+    println!("Independent Rust Telegram clients stopped cleanly");
 }

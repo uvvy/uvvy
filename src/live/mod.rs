@@ -1,6 +1,8 @@
 //! Connected mode. Each account owns its SDK objects and its own ordered
 //! command channel. Only the window consumes normalized notices.
 mod matrix;
+mod photo;
+pub use photo::{Photo, PhotoTarget};
 mod panel;
 mod projection;
 mod qr;
@@ -18,6 +20,12 @@ pub type Result<T> = std::result::Result<T, &'static str>;
 type Secret = Zeroizing<String>;
 
 pub enum Request {
+    Forward {
+        from: u64,
+        id: u64,
+        to: u64,
+    },
+    Photo(Photo),
     Lookup(search::Lookup),
     Around(u64, u64),
     Folder(u64, search::FolderChange),
@@ -29,6 +37,16 @@ pub enum Request {
         key: u64,
         text: String,
         parent: Option<u64>,
+    },
+    Vote {
+        room: u64,
+        id: u64,
+        answers: Vec<String>,
+    },
+    React {
+        room: u64,
+        id: u64,
+        remove: bool,
     },
     Edit {
         room: u64,
@@ -45,7 +63,7 @@ pub enum Request {
     Logout,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Listing {
     local: u64,
     name: String,
@@ -58,6 +76,8 @@ pub struct Listing {
 }
 
 pub enum Notice {
+    Photo(PhotoTarget, Result<syna::core::Bitmap>),
+    Download(PhotoTarget, usize, usize),
     Namespace(String),
     Matches(u64, search::Reply),
     Status(&'static str),
@@ -348,6 +368,18 @@ impl Live {
             .is_some_and(|link| link.session == session)
     }
 
+    // Background previews must never open the account panel or take the
+    // last queue slot away from an explicit user command.
+    pub fn preview(&self, session: Session, photo: Photo) -> bool {
+        self.links.get(&session.account).is_some_and(|link| {
+            link.ready
+                && link.session == session
+                && link.cancel.is_some()
+                && link.tx.capacity() > 1
+                && link.tx.try_send(Request::Photo(photo)).is_ok()
+        })
+    }
+
     pub fn command(&mut self, session: Session, command: Request) -> bool {
         let Some(link) = self.links.get_mut(&session.account) else {
             return false;
@@ -379,7 +411,7 @@ impl Live {
             return None;
         }
         match (session.account.adapter, scope) {
-            ("telegram", All | Messages | History | Chats | Contacts | Emoji | Stickers) => {
+            ("telegram", All | Messages | History | Chats | Contacts | Stickers) => {
                 Some(("Send search words to Telegram", true))
             }
             ("telegram", Folders) => Some(("Show this account’s native folders", false)),

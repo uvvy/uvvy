@@ -25,8 +25,15 @@ const LOCKED: &str = "Unlock the Secret Service keyring and try again";
 
 #[cfg(not(test))]
 fn entry(id: AccountId) -> Result<keyring::Entry> {
-    keyring::Entry::new("uvvy.sessions.v1", &format!("{}-{}", id.adapter, id.local))
-        .map_err(|_| LOCKED)
+    keyring::Entry::new(
+        if id.adapter == "telegram" {
+            "uvvy.grammers.v1"
+        } else {
+            "uvvy.sessions.v1"
+        },
+        &format!("{}-{}", id.adapter, id.local),
+    )
+    .map_err(|_| LOCKED)
 }
 
 // Even tests which mount a complete live window must never access the desktop keyring.
@@ -53,8 +60,10 @@ impl Vault {
                 let mut data: Self = serde_json::from_str(&Secret::new(value))
                     .map_err(|_| "Cannot read the saved session")?;
                 data.account = Some(account);
-                // Matrix writes both values together on successful login. Telegram
-                // keeps its authorization in TDLib's encrypted database instead.
+                // A cancelled first login must not trigger a new login on startup.
+                if account.adapter == "telegram" && restore_only && data.session.is_none() {
+                    return Ok(None);
+                }
                 if account.adapter == "matrix" {
                     match (&data.server, &data.session) {
                         (None, None) if restore_only => return Ok(None),
@@ -147,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_reuses_tdlib_database_and_requires_completed_matrix_login() {
+    fn restart_reuses_telegram_database_and_requires_completed_matrix_login() {
         for account in ACCOUNTS {
             let item = entry(account).unwrap();
             let mut first = Vault::load(&item, account, false).unwrap().unwrap();
@@ -157,6 +166,11 @@ mod tests {
                 item.set_password(&first.encoded().unwrap()).unwrap();
                 assert!(Vault::load(&item, account, true).is_err());
                 first.session = Some("synthetic".into());
+                item.set_password(&first.encoded().unwrap()).unwrap();
+            }
+            if account.adapter == "telegram" {
+                assert!(Vault::load(&item, account, true).unwrap().is_none());
+                first.session = Some("grammers-v1".into());
                 item.set_password(&first.encoded().unwrap()).unwrap();
             }
             let saved = item.get_password().unwrap();

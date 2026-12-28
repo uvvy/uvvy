@@ -177,7 +177,7 @@ impl Inbox {
             .iter()
             .find(|s| s.receipt == Some(msg))
             .map_or(msg, |s| s.key);
-        self.timeline.list.apply(ListAction::Select(key));
+        self.timeline.select_message(key);
     }
 
     fn apply_edit(&mut self) {
