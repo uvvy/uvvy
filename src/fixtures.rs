@@ -316,7 +316,8 @@ fn fixtures() -> impl Iterator<Item = (Kind, Chat)> {
                 offline: false,
                 key: i as u64 + 1,
                 account: account.identity(),
-                initials,
+                initials: initials.into(),
+                tag: String::new(),
                 color,
                 preview: preview.into(),
                 draft: String::new(),
@@ -326,7 +327,7 @@ fn fixtures() -> impl Iterator<Item = (Kind, Chat)> {
                 } else {
                     format!("{name} {}", i / rows.len() + 1)
                 },
-                time: if i < rows.len() { time } else { "Earlier" },
+                time: if i < rows.len() { time } else { "Earlier" }.into(),
             },
         )
     })

@@ -1,7 +1,11 @@
-absolute {
-    caption key="title" text=hit.title style.color="#f2f4ff" style.font-size=16 absolute.left=17 absolute.top=9 absolute.right=54 absolute.height=22
-    caption key="detail" text=hit.detail style.color="#aec5dc" style.font-size=13 absolute.left=17 absolute.top=35 absolute.right=54 absolute.height=19
+row left=16 right=16 gap=10 align="center" {
+    column key="summary" flex.weight=1 align="stretch" gap=5 {
+        caption key="title" text=hit.title style.color="#101d2a" style.font-size=15
+        caption key="detail" text=hit.detail style.color="#698293" style.font-size=13
+    }
     if hit.account {
-        disc key="origin" text=hit.badge diameter=27 style.background=hit.tint style.color="#ffffff" style.font-size=12 absolute.right=15 absolute.top=17 absolute.width=27 absolute.height=27
+        grid key="originSlot" columns=[27] rows=[27] flex.shrink=0 {
+            disc key="origin" text=hit.badge diameter=27 style.background=hit.tint style.color="#ffffff" style.font-size=12
+        }
     }
 }

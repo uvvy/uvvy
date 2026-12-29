@@ -18,6 +18,7 @@ pub fn group(cards: Vec<Card>) -> Vec<Card> {
     for mut card in cards {
         let Some(row) = rows.last_mut().filter(|row| {
             row.author == card.author
+                && row.mine == card.mine
                 && row.tiles.len() < 10
                 && row
                     .tiles
@@ -73,6 +74,13 @@ impl Card {
         if self.reply.is_empty() { 34. } else { 56. }
     }
 
+    pub fn media_height(&self, width: f32) -> f32 {
+        if self.tiles.is_empty() {
+            return 0.;
+        }
+        self.body_top(width) - self.media_top() - 9.
+    }
+
     pub fn body_top(&self, width: f32) -> f32 {
         if self.tiles.is_empty() {
             return self.media_top();
@@ -84,6 +92,8 @@ impl Card {
     // Use dimensions from the message, never from a late download. Balance
     // short rows (e.g. seven images become 3 + 2 + 2) and preserve aspect.
     pub fn tile_rect(&self, index: usize, width: f32) -> Rect {
+        // The text column has an 11 px inset on each edge. Media is full bleed.
+        let width = width + 22.;
         let n = self.tiles.len();
         let rows = n.div_ceil(3);
         let mut y = self.media_top();
@@ -91,19 +101,21 @@ impl Card {
         for row in 0..rows {
             let count = n / rows + usize::from(row < n % rows);
             let strip = &self.tiles[start..start + count];
-            let available = (width.min(640.) - 4. * (count - 1) as f32).max(1.);
-            let height = (available / strip.iter().map(Tile::aspect).sum::<f32>())
-                .clamp(1., if n == 1 { 340. } else { 224. });
+            // Fill the run so Wrap starts a new line at each balanced break.
+            // Reserve a fraction of a logical pixel for floating-point rounding.
+            let available = (width - 0.01 - 4. * (count - 1) as f32).max(1.);
+            let unit = available / strip.iter().map(Tile::aspect).sum::<f32>();
+            let height = unit.clamp(1., if n == 1 { 340. } else { 224. });
             if index < start + count {
                 let x = strip[..index - start]
                     .iter()
-                    .map(|t| t.aspect() * height + 4.)
+                    .map(|t| t.aspect() * unit + 4.)
                     .sum();
                 return Rect {
                     x,
                     y,
                     size: Size {
-                        width: (self.tiles[index].aspect() * height).max(1.),
+                        width: (self.tiles[index].aspect() * unit).max(1.),
                         height,
                     },
                 };
@@ -115,13 +127,27 @@ impl Card {
     }
 }
 
+pub trait MediaParts {
+    fn tile(&self, id: &str) -> Option<Entity>;
+    fn pixels(&self, id: &str) -> Option<Entity>;
+}
+
+impl MediaParts for Screen<()> {
+    fn tile(&self, id: &str) -> Option<Entity> {
+        self.entity(&["bubble", "content", "media", "tiles", id])
+    }
+    fn pixels(&self, id: &str) -> Option<Entity> {
+        self.entity(&["bubble", "content", "media", "tiles", id, "frame", "pixels"])
+    }
+}
+
 impl Timeline {
     pub fn media_buttons(&self) -> Vec<(Entity, u64, String)> {
         let mut buttons = vec![];
         for (row, _) in self.list.rows() {
             let item = self.items.iter().find(|c| c.key == row).unwrap();
             for (index, tile) in item.tiles.iter().enumerate() {
-                if let Some(entity) = self.cards[&row].entity(&[&tile.id.to_string()]) {
+                if let Some(entity) = self.cards[&row].tile(&tile.id.to_string()) {
                     let caption = &item.body[tile.caption.clone()];
                     let label = format!(
                         "Open image {} of {}. {caption}",

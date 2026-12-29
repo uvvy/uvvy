@@ -1,0 +1,71 @@
+column align="stretch" {
+    grid key="inbox" columns=1 rows=[54] {
+        symbol key="menu" text="Menu" style.color="#98acbc"
+    }
+    grid key="all" columns=1 rows=[62] {
+        column key="item" align="center" justify="center" gap=4 {
+            grid key="image" columns=[26] rows=[24] {
+                symbol key="icon" text="Chats" style.color=(inbox.all ? "#61b8f5" : "#91a4b5")
+            }
+            caption key="title" text="All chats" style.font-size=11 style.color=(inbox.all ? "#61b8f5" : "#91a4b5")
+        }
+        row key="badge" justify="end" align="start" top=5 right=6 {
+            grid key="box" columns=[26] rows=[17] {
+                chip key="number" text=inbox.unreadCount style.font-size=10 style.color="#ffffff" style.background="#419fd9"
+            }
+        }
+    }
+    grid key="unread" columns=1 rows=[62] {
+        column key="item" align="center" justify="center" gap=4 {
+            grid key="image" columns=[26] rows=[24] {
+                symbol key="icon" text="Folder" style.color=(inbox.unread ? "#61b8f5" : "#91a4b5")
+            }
+            caption key="title" text="Unread" style.font-size=11 style.color=(inbox.unread ? "#61b8f5" : "#91a4b5")
+        }
+    }
+    grid key="drafts" columns=1 rows=[62] {
+        column key="item" align="center" justify="center" gap=4 {
+            grid key="image" columns=[26] rows=[24] {
+                symbol key="icon" text="Pencil" style.color=(inbox.drafts ? "#61b8f5" : "#91a4b5")
+            }
+            caption key="title" text="Drafts" style.font-size=11 style.color=(inbox.drafts ? "#61b8f5" : "#91a4b5")
+        }
+        row key="badge" justify="end" align="start" top=5 right=6 {
+            grid key="box" columns=[26] rows=[17] {
+                chip key="number" text=inbox.draftCount style.font-size=10 style.color="#ffffff" style.background="#419fd9"
+            }
+        }
+    }
+    for folder in inbox.native key=folder.id {
+        grid columns=1 rows=[62] {
+            column key="item" align="center" justify="center" gap=4 {
+                grid key="image" columns=[26] rows=[24] {
+                    symbol key="icon" text="Folder" style.color=(folder.selected ? "#61b8f5" : "#91a4b5")
+                }
+                caption key="title" text=folder.label style.font-size=11 style.color=(folder.selected ? "#61b8f5" : "#91a4b5")
+            }
+            row key="badge" justify="spaceBetween" align="start" top=5 left=5 right=5 {
+                caption key="origin" text=folder.origin style.font-size=9 style.color="#b6ccde"
+                grid key="box" columns=[24] rows=[17] {
+                    chip key="number" text=folder.count style.font-size=10 style.color="#ffffff" style.background="#419fd9"
+                }
+            }
+        }
+    }
+    grid key="folders" columns=1 rows=[62] {
+        column key="item" align="center" justify="center" gap=4 {
+            grid key="image" columns=[26] rows=[24] {
+                symbol key="icon" text="Folders" style.color="#91a4b5"
+            }
+            caption key="title" text="Folders" style.font-size=11 style.color="#91a4b5"
+        }
+    }
+    grid key="saved" columns=1 rows=[62] {
+        column key="item" align="center" justify="center" gap=4 {
+            grid key="image" columns=[26] rows=[24] {
+                symbol key="icon" text="Bookmark" style.color="#91a4b5"
+            }
+            caption key="title" text="Saved" style.font-size=11 style.color="#91a4b5"
+        }
+    }
+}

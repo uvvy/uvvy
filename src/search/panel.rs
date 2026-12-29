@@ -9,7 +9,6 @@ const BUTTONS: [&str; 8] = [
 
 pub(crate) struct Panel {
     veil: Container,
-    input: Container,
     root: Container,
     top: Container,
     registry: Arc<Registry<()>>,
@@ -29,7 +28,7 @@ impl Panel {
         let veil = shell.child(ui, Absolute::default());
         fill(ui, veil.0, 0x040a15bb);
         let root = veil.child(ui, Absolute::default());
-        fill(ui, root.0, 0x162338ff);
+        fill(ui, root.0, 0xffffffff);
         let top = root.child(ui, Stack::default());
         let mut r = Registry::<()>::default();
         r.component::<view::Ink<false>>();
@@ -56,8 +55,6 @@ impl Panel {
             ],
         );
         let registry = Arc::new(r);
-        let input = root.child(ui, Stack::default());
-        fill(ui, input.0, 0x0d1728ff);
         let field = TextField::mount(
             ui,
             root,
@@ -70,14 +67,13 @@ impl Panel {
             },
         )?;
         ui.world
-            .set(field.root(), Theme::PANEL, 0x0d1728ff)
+            .set(field.root(), Theme::PANEL, 0xf1f3f5ff)
             .unwrap();
-        ui.world.set(field.root(), Theme::TEXT, 0xf5f8ffff).unwrap();
+        ui.world.set(field.root(), Theme::TEXT, 0x172a3dff).unwrap();
         let list = KeyedList::new(ui);
         ui.world.attach(root.0, list.root.0).unwrap();
         Some(Self {
             veil,
-            input,
             root,
             top,
             chrome,
@@ -109,16 +105,6 @@ impl Panel {
         timeline::place(ui, self.veil.0, 0., 0., size.width, size.height);
         timeline::place(ui, self.root.0, x, y, w, h);
         timeline::place(ui, self.top.0, 0., 0., w, TOP);
-        let fw = (w - 125.).max(1.);
-        timeline::place(ui, self.input.0, 14., 54., fw + 20., 38.);
-        timeline::place(ui, self.field.root(), 24., 63., fw, 22.);
-        self.field.update(
-            ui,
-            Size {
-                width: fw,
-                height: 22.,
-            },
-        );
         let height = (h - TOP).max(0.);
         timeline::place(ui, self.list.root.0, 0., TOP, w, height);
         self.list
@@ -195,6 +181,12 @@ impl Panel {
         );
         self.chrome.reconcile_with(ui, &self.doc, &values).unwrap();
         self.chrome.update(ui, frame).unwrap();
+        timeline::prepare_editor(
+            ui,
+            &mut self.field,
+            self.chrome.entity(&["query", "well"]).unwrap(),
+            0xf1f3f5ff,
+        );
         let retained: BTreeSet<_> = self.list.rows().map(|(k, _)| k).collect();
         for (_, s) in self.cards.extract_if(.., |key, _| !retained.contains(key)) {
             s.unmount(ui);
@@ -209,7 +201,7 @@ impl Panel {
                 ui,
                 row,
                 if Some(key) == selected {
-                    0x29435aff
+                    0xdceffbff
                 } else {
                     BASE
                 },
@@ -233,14 +225,21 @@ impl Panel {
             screen.update(ui, frame).unwrap();
         }
     }
+    pub fn fit_editor(&mut self, ui: &mut Ui) -> bool {
+        timeline::fit_editor(
+            ui,
+            &mut self.field,
+            self.chrome.entity(&["query", "well", "input"]),
+        )
+    }
+
     pub fn buttons<'a>(
         &'a self,
         ui: &'a Ui,
     ) -> impl Iterator<Item = (Entity, &'static str, String)> + 'a {
         BUTTONS.into_iter().filter_map(|key| {
-            let e = self.chrome.entity(&[key])?;
-            let text = ui.world.resolve(e, Label::TEXT)?.value;
-            (!text.is_empty()).then_some((e, key, text))
+            let (e, text) = self.chrome.control(ui, key)?;
+            Some((e, key, text))
         })
     }
 }

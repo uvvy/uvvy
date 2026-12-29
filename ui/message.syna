@@ -1,14 +1,47 @@
-absolute {
-    caption key="author" text=message.author style.color=(message.mine ? "#8de9ce" : "#abbcff") style.font-size=14 absolute.left=20 absolute.top=11 absolute.right=(message.longStatus ? 205 : 109) absolute.height=19
-    caption key="status" text=message.detail style.color="#9ed7d0" style.font-size=12 absolute.right=19 absolute.top=12 absolute.height=18
-    if message.quoted {
-        caption key="reply" text=message.quote style.color="#a2b3cc" style.font-size=13 absolute.left=20 absolute.right=22 absolute.top=33 absolute.height=19
-    }
-    for tile in message.tiles key=tile.id {
-        absolute absolute.left=tile.left absolute.top=tile.top absolute.width=tile.width absolute.height=tile.height {
-            stack key="pixels" absolute.left=tile.x absolute.top=tile.y absolute.width=tile.w absolute.height=tile.h {}
-            caption key="progress" text=tile.status style.color="#a2b3cc" style.font-size=14 absolute.left=12 absolute.right=8 absolute.top=16 absolute.height=40
+row left=16 right=16 top=6 bottom=2 align="stretch" justify=(message.mine ? "end" : "start") {
+    grid key="bubble" columns=[message.width] rows=1 flex.shrink=0 {
+        column key="content" align="stretch" top=8 bottom=8 {
+            grid key="byline" columns=1 rows=[20] flex.shrink=0 {
+                row key="metadata" left=11 right=11 gap=9 align="start" {
+                    caption key="author" text=message.author style.color=(message.mine ? "#33885e" : "#178fcc") style.font-size=13 strong=true flex.weight=1
+                    if message.plain {
+                        caption key="status" text=message.detail style.color="#758e9c" style.font-size=11 flex.shrink=0
+                    }
+                }
+            }
+            if message.quoted {
+                grid key="quote" columns=1 rows=[22] flex.shrink=0 {
+                    row key="inset" left=11 right=11 {
+                        caption key="reply" text=message.quote style.color="#348bb8" style.font-size=13 flex.weight=1
+                    }
+                }
+            }
+            if message.media {
+                grid key="media" columns=1 rows=[message.mediaHeight,9] flex.shrink=0 {
+                    wrap key="tiles" gap=4 run_gap=4 {
+                        for tile in message.tiles key=tile.id {
+                            grid columns=[tile.width] rows=[tile.height] {
+                                row key="frame" center=true {
+                                    grid key="pixels" columns=[tile.w] rows=[tile.h] {}
+                                }
+                                column key="notice" left=8 top=8 align="stretch" {
+                                    caption key="progress" text=tile.status style.color="#a2b3cc" style.font-size=13 multiline=true
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            row key="text" left=11 right=11 flex.weight=1 align="stretch" {
+                caption key="body" multiline=true text=message.body style.color="#142536" style.font-size=14 flex.weight=1
+            }
+            if message.media {
+                grid key="footer" columns=1 rows=[16] flex.shrink=0 {
+                    row key="metadata" right=11 justify="end" align="end" {
+                        caption key="status" text=message.detail style.color="#758e9c" style.font-size=11
+                    }
+                }
+            }
         }
     }
-    caption key="body" text=message.body style.color="#ecf1fc" style.font-size=16 absolute.left=20 absolute.right=20 absolute.top=message.bodyTop absolute.bottom=11
 }

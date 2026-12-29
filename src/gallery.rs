@@ -51,19 +51,37 @@ impl Gallery {
             ("next", "Next photo"),
         ]
         .into_iter()
-        .filter_map(|(key, label)| {
-            Some(ui.accessible_button(self.screen.entity(&[key])?, label, None))
-        });
+        .filter_map(|(key, label)| Some(ui.accessible_button(self.screen.part(key)?, label, None)));
         let title = ["counter", "status", "caption"]
             .into_iter()
             .filter_map(|key| {
                 ui.world
-                    .resolve(self.screen.entity(&[key])?, Label::TEXT)
+                    .resolve(self.screen.part(key)?, Label::TEXT)
                     .map(|r| r.value)
             })
             .collect::<Vec<_>>()
             .join(" ");
         ui.accessibility(window, &title, trees);
+    }
+
+    pub fn fit_image(&self, ui: &mut Ui) -> bool {
+        let (Some(_), Some(bitmap)) = (self.current, &self.pixels) else {
+            return false;
+        };
+        let canvas = self.screen.entity(&["canvas"]).unwrap();
+        let Some(mut slot) = ui.layout.allocated_slot(canvas) else {
+            return false;
+        };
+        let w = f32::from(bitmap.width);
+        let h = f32::from(bitmap.height);
+        let scale = (slot.size.width / w).min(slot.size.height / h);
+        slot.x += (slot.size.width - w * scale) / 2.;
+        slot.y += (slot.size.height - h * scale) / 2.;
+        slot.size = Size {
+            width: w * scale,
+            height: h * scale,
+        };
+        timeline::fit_native(ui, self.image, slot)
     }
 
     pub fn close(&mut self) {
@@ -115,19 +133,6 @@ impl Gallery {
         self.screen.reconcile_with(ui, &self.doc, &model).unwrap();
         self.screen.update(ui, frame).unwrap();
         if let Some(bitmap) = &self.pixels {
-            let w = f32::from(bitmap.width);
-            let h = f32::from(bitmap.height);
-            let scale = ((size.width - 36.) / w)
-                .min((size.height - 160.) / h)
-                .max(0.01);
-            timeline::place(
-                ui,
-                self.image,
-                (size.width - w * scale) / 2.,
-                54. + (size.height - 154. - h * scale) / 2.,
-                w * scale,
-                h * scale,
-            );
             ui.world
                 .set(self.image, PaintStyle::BITMAP, bitmap.clone())
                 .unwrap();
@@ -224,7 +229,7 @@ impl Inbox {
             },
             Event::Access(r) if r.action == syna::a11y::Action::Click => ["close", "back", "next"]
                 .into_iter()
-                .find(|k| self.gallery.screen.entity(&[k]) == Some(r.owner)),
+                .find(|k| self.gallery.screen.part(k) == Some(r.owner)),
             Event::Pointer {
                 position: p,
                 change: PointerChange::Up(PointerButton::Primary),
@@ -232,7 +237,7 @@ impl Inbox {
             } => ["close", "back", "next"].into_iter().find(|k| {
                 self.gallery
                     .screen
-                    .entity(&[k])
+                    .part(k)
                     .and_then(|id| self.ui.accessible_bounds(id))
                     .is_some_and(|r| {
                         p[0] >= r.x

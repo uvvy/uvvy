@@ -23,7 +23,7 @@ const BUTTONS: [&str; 8] = [
 impl Panel {
     pub fn new(ui: &mut Ui, parent: Container) -> std::result::Result<Self, String> {
         let root = parent.child(ui, Stack::default());
-        fill(ui, root.0, 0x172339ff);
+        fill(ui, root.0, 0xffffffff);
         let mut r = Registry::<()>::default();
         r.component::<view::Ink<false>>();
         r.component::<view::Chip>();
@@ -43,6 +43,7 @@ impl Panel {
             ]
             .map(|s| (s, Type::Text)),
         );
+        r.outputs("login", &[("scanning", Type::Bool)]);
         let screen = Arc::new(r).screen(root);
         let doc = include!(concat!(env!("OUT_DIR"), "/accounts.rs"));
         Ok(Self {
@@ -56,7 +57,7 @@ impl Panel {
     fn hit(&self, ui: &Ui, p: [f32; 2]) -> Option<Entity> {
         BUTTONS
             .iter()
-            .filter_map(|k| self.screen.entity(&[k]))
+            .filter_map(|k| self.screen.control(ui, k).map(|(id, _)| id))
             .find(|&e| {
                 ui.accessible_bounds(e).is_some_and(|r| {
                     p[0] >= r.x
@@ -194,7 +195,7 @@ impl Live {
         } else {
             ("", "")
         };
-        let model = view::labels(
+        let mut model = view::labels(
             "login",
             [
                 ("name", identity(ACCOUNTS[self.slot]).label.into()),
@@ -209,21 +210,27 @@ impl Live {
                 ("stop", stop.into()),
             ],
         );
+        model.values.insert(
+            "login.scanning".into(),
+            syna_declarative::syntax::Expr::Bool(page.scan.is_some()),
+        );
         self.panel
             .screen
             .reconcile_with(ui, &self.panel.doc, &model)
             .unwrap();
         self.panel.screen.update(ui, frame).unwrap();
-        let code = self.panel.screen.entity(&["code"]).unwrap();
-        ui.world
-            .set(code, PaintStyle::LAYERS, page.scan.unwrap_or_default())
-            .unwrap();
+        if let (Some(code), Some(layers)) = (
+            self.panel.screen.entity(&["verification", "code"]),
+            page.scan,
+        ) {
+            ui.world.set(code, PaintStyle::LAYERS, layers).unwrap();
+        }
     }
 
     pub fn provide(&self, ui: &Ui, window: &mut a11y::Window) {
         let page = self.page();
         let trees = BUTTONS.iter().filter_map(|key| {
-            let owner = self.panel.screen.entity(&[key])?;
+            let owner = self.panel.screen.part(key)?;
             let label = match *key {
                 "previous" => "Previous account",
                 "next" => "Next account",
@@ -512,7 +519,7 @@ impl Inbox {
             target.and_then(|id| {
                 BUTTONS
                     .into_iter()
-                    .find(|k| live.panel.screen.entity(&[k]) == Some(id))
+                    .find(|k| live.panel.screen.part(k) == Some(id))
             })
         });
         if let Some(key) = action {

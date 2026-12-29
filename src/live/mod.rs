@@ -1,5 +1,6 @@
 //! Connected mode. Each account owns its SDK objects and its own ordered
 //! command channel. Only the window consumes normalized notices.
+mod avatars;
 mod matrix;
 mod photo;
 pub use photo::{Photo, PhotoTarget};
@@ -71,6 +72,8 @@ pub struct Listing {
     access: Access,
     unread: u32,
     rank: i64,
+    #[serde(default)]
+    avatar: Option<u64>,
     folders: Vec<String>,
     meta: search::Metadata,
 }
@@ -230,6 +233,7 @@ pub struct Live {
     attempt: u64,
     next_row: u64,
     ranks: BTreeMap<u64, i64>,
+    avatars: avatars::Avatars,
     pub more: BTreeMap<Conversation, bool>,
     panel: panel::Panel,
     telegram_setup: Option<&'static str>,
@@ -298,6 +302,7 @@ impl Live {
             attempt: 0,
             next_row: 0,
             ranks: BTreeMap::new(),
+            avatars: Default::default(),
             more: BTreeMap::new(),
             panel: panel::Panel::new(ui, root)?,
             telegram_setup: telegram::credentials().err(),

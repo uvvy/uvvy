@@ -38,6 +38,7 @@ fn listing(rank: i64) -> Notice {
         access: Access::Member,
         unread: 1,
         rank,
+        avatar: None,
         folders: vec!["People".into()],
         meta: search::Metadata::default(),
     }])
@@ -81,7 +82,7 @@ fn masked_challenge_cannot_resume_after_cancel_or_slot_reuse() {
         .unwrap()
         .panel
         .screen
-        .entity(&["value"])
+        .part("value")
         .unwrap();
     assert_eq!(
         app.ui.world.resolve(field, Label::TEXT).unwrap().value,
@@ -237,8 +238,10 @@ fn qr_refresh_is_scoped_and_leaves_no_visible_code_after_cancellation() {
             .unwrap()
             .panel
             .screen
-            .entity(&["code"])
-            .unwrap();
+            .entity(&["verification", "code"]);
+        let Some(id) = id else {
+            return Arc::<[syna::paint::Layer]>::default();
+        };
         app.ui
             .world
             .resolve(id, PaintStyle::LAYERS)
@@ -250,6 +253,23 @@ fn qr_refresh_is_scoped_and_leaves_no_visible_code_after_cancellation() {
         &mut app,
         "tg://login?token=synthetic-local-only-1234567890abcdefghijklmnop",
     );
+    let panel = &app.live.as_ref().unwrap().panel.screen;
+    let qr = app
+        .ui
+        .accessible_bounds(panel.entity(&["verification", "code"]).unwrap())
+        .unwrap();
+    let cancel = app
+        .ui
+        .accessible_bounds(panel.part("stop").unwrap())
+        .unwrap();
+    assert_eq!(
+        qr.size,
+        Size {
+            width: 180.,
+            height: 180.
+        }
+    );
+    assert!(cancel.y >= qr.y + qr.size.height);
     let first = code(&app);
     assert_eq!(first.len(), 2);
     app.panel_action("next");
@@ -321,6 +341,7 @@ fn first_matrix_rooms_paint_on_mailbox_wake_without_input() {
             access: Access::Member,
             unread: 0,
             rank: local as i64,
+            avatar: None,
             folders: vec![],
             meta: search::Metadata::default(),
         })
@@ -330,11 +351,21 @@ fn first_matrix_rooms_paint_on_mailbox_wake_without_input() {
     let app = &window.app;
     assert!(!app.live.as_ref().unwrap().open);
     assert_eq!(app.count, 22);
-    assert_eq!(app.list.rows().count(), 9);
-    for (index, (key, _)) in app.list.rows().enumerate() {
-        let label = app.cards[&key].entity(&["name"]).unwrap();
-        let bounds = app.ui.accessible_bounds(label).unwrap();
-        assert!(bounds.size.width > 0. && bounds.size.height > 0.);
+    assert_eq!(
+        app.list.rows().count(),
+        ((DESKTOP.height - HEADER) / ROW).ceil() as usize
+    );
+    for (index, (key, row)) in app.list.rows().enumerate() {
+        let label = app.cards[&key].part("name").unwrap();
+        let visible = app.ui.accessible_bounds(row).unwrap();
+        assert!(visible.size.width > 0. && visible.size.height > 0.);
+        // At this height only the first 12 pixels of the last row fit.
+        let title = app.ui.layout.allocated_slot(label).unwrap();
+        assert!(title.size.width > 0. && title.size.height > 0.);
+        if title.y < DESKTOP.height {
+            let bounds = app.ui.accessible_bounds(label).unwrap();
+            assert!(bounds.size.width > 0. && bounds.size.height > 0.);
+        }
         assert_eq!(
             app.ui.world.resolve(label, Label::TEXT).unwrap().value,
             format!("Room {}", 22 - index)
@@ -358,7 +389,7 @@ fn matrix_first_sync_distinguishes_retries_from_an_empty_inbox() {
     app.notice(session, Notice::Ready(Some(vec![])));
     app.draw(Duration::ZERO);
     assert!(!app.live.as_ref().unwrap().open);
-    let source = app.header.entity(&["source"]).unwrap();
+    let source = app.header.part("source").unwrap();
     assert_eq!(
         app.ui.world.resolve(source, Label::TEXT).unwrap().value,
         "No chats yet"
@@ -756,7 +787,7 @@ fn visible_album_loads_without_opening_and_rejects_replaced_media() {
     assert_eq!(app.timeline.list.offset(), offset);
     assert!(requests(&mut rx).is_empty());
     let image = |app: &Inbox, key: &str| {
-        let slot = app.timeline.cards[&2].entity(&[key, "pixels"]).unwrap();
+        let slot = app.timeline.cards[&2].pixels(key).unwrap();
         app.ui
             .world
             .resolve(slot, PaintStyle::BITMAP)
@@ -880,4 +911,58 @@ fn album_growth_and_deletion_keep_the_reader_on_the_same_photo() {
         assert_eq!(app.timeline.list.row_top(count), Some(anchor));
         assert_eq!(app.timeline.selected_message(), Some(1));
     }
+}
+
+#[test]
+fn visible_avatars_follow_their_own_session_and_reject_replaced_photos() {
+    let mut app = app();
+    app.resize(DESKTOP);
+    let (a, mut a_rx) = attach(&mut app, 0, 1);
+    let (b, mut b_rx) = attach(&mut app, 1, 1);
+    let rooms = |photo| {
+        let Notice::Rooms(mut rows) = listing(12) else {
+            unreachable!()
+        };
+        rows[0].avatar = Some(photo);
+        Notice::Rooms(rows)
+    };
+    for session in [a, b] {
+        app.notice(session, Notice::Ready(None));
+        app.notice(session, rooms(42));
+    }
+    app.draw(Duration::ZERO);
+    let Request::Photo(mut one) = a_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let Request::Photo(two) = b_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!((one.id, two.id), (42, 42));
+    app.notice(a, rooms(43));
+    assert_eq!(
+        one.cancel.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
+    let image = avatars::circular(&app.timeline.route);
+    assert_eq!(image.pixels[3], 0);
+    assert_eq!(image.pixels[(46 * 92 + 46) * 4 + 3], 255);
+    app.notice(a, Notice::Photo(one.generation, Ok(image.clone())));
+    app.notice(b, Notice::Photo(two.generation, Ok(image)));
+    app.draw(Duration::ZERO);
+    let has_image = |app: &Inbox, session| {
+        let key = app.accounts.rows[&Conversation { session, local: 7 }];
+        let entity = app.cards[&key].entity(&["portrait", "photo"]).unwrap();
+        app.ui.world.resolve(entity, PaintStyle::BITMAP).is_some()
+    };
+    assert!(!has_image(&app, a));
+    assert!(has_image(&app, b));
+    let Request::Photo(mut next) = a_rx.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(next.id, 43);
+    app.notice(a, Notice::End("Disconnected"));
+    assert_eq!(
+        next.cancel.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    );
 }

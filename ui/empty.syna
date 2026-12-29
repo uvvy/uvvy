@@ -1,0 +1,5 @@
+row align="center" justify="center" {
+    grid key="prompt" columns=[232] rows=[26] {
+        chip key="tip" text="Select a chat to start messaging" style.background="#437444" style.color="#ffffff" style.font-size=13 round=true
+    }
+}

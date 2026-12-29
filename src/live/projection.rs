@@ -1,6 +1,30 @@
 use super::*;
 use domain::{Connection, Room};
 
+fn initials(name: &str) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut parts = name
+        .split_whitespace()
+        .filter_map(|word| word.trim_start_matches(['@', '#']).graphemes(true).next());
+    let first = parts.next().unwrap_or("?");
+    if !first.starts_with(char::is_alphanumeric) {
+        return first.to_owned();
+    }
+    let last = parts
+        .rev()
+        .find(|p| p.starts_with(char::is_alphanumeric))
+        .unwrap_or("");
+    format!("{first}{last}").to_uppercase()
+}
+
+#[test]
+fn avatar_initials_preserve_graphemes_and_skip_handle_prefixes() {
+    assert_eq!(initials("  @iris:server  "), "I");
+    assert_eq!(initials("trail team news"), "TN");
+    assert_eq!(initials("👩‍💻 Dev"), "👩‍💻");
+    assert_eq!(initials("  "), "?");
+}
+
 impl Inbox {
     pub fn notice(&mut self, session: Session, event: Notice) {
         let Some(live) = &mut self.live else { return };
@@ -17,6 +41,16 @@ impl Inbox {
             .current
             .filter(|(target, _)| self.flow.active == Some(*target) && target.session == session);
         match event {
+            Notice::Photo(PhotoTarget::Avatar { room, serial }, result) => {
+                live.avatars.finish(
+                    Conversation {
+                        session,
+                        local: room,
+                    },
+                    serial,
+                    result,
+                );
+            }
             Notice::Photo(PhotoTarget::Inline { id, serial }, result) => {
                 if self
                     .flow
@@ -27,7 +61,7 @@ impl Inbox {
                     self.timeline.dirty = true;
                 }
             }
-            Notice::Download(PhotoTarget::Inline { .. }, ..) => {}
+            Notice::Download(PhotoTarget::Inline { .. } | PhotoTarget::Avatar { .. }, ..) => {}
             Notice::Photo(PhotoTarget::Viewer(token), result) => {
                 if let Some((_, id)) = current_photo
                     && self.gallery.generation == token
@@ -229,10 +263,7 @@ impl Inbox {
                 let row = self.accounts.rows[&id];
                 let chat = self.chats.get_mut(&row).unwrap();
                 chat.preview = room.preview().to_owned();
-                if let Some(card) = self.cards.get_mut(&row) {
-                    card.reconcile_with(&mut self.ui, &self.template, &view::card(chat))
-                        .unwrap();
-                }
+                self.dirty = true;
                 if self.flow.active == Some(id) {
                     let state = self.flow.rooms.get_mut(&id).unwrap();
                     if first {
@@ -308,6 +339,7 @@ impl Inbox {
                 return true;
             }
             live.ranks.remove(key);
+            live.avatars.set_source(chat.target, None);
             self.finder.metadata.remove(&chat.target);
             self.accounts.rows.remove(&chat.target);
             self.accounts
@@ -362,19 +394,33 @@ impl Inbox {
             room.access = entry.access;
             room.unread = entry.unread;
             live.ranks.insert(row, entry.rank);
+            live.avatars.set_source(target, entry.avatar);
             let mut meta = entry.meta;
+            let tag = entry
+                .folders
+                .iter()
+                .take(2)
+                .map(|s| s.to_uppercase())
+                .collect::<Vec<_>>()
+                .join("   ");
             meta.groups = entry.folders;
             self.finder.metadata.insert(target, meta);
             let origin = identity(session.account);
             let chat = model::Chat {
                 target,
                 key: row,
+                initials: initials(&entry.name),
+                tag,
                 name: entry.name,
                 offline: account.connection != Some(Connection::Online),
                 account: origin,
-                initials: origin.badge,
-                color: origin.tint,
-                time: "",
+                color: [
+                    "#457fc1", "#9e629e", "#468a84", "#a97049", "#6a70bd", "#ba596d",
+                ][(entry.local % 6) as usize],
+                time: chrono::DateTime::from_timestamp_millis(entry.rank)
+                    .filter(|_| entry.rank > 0)
+                    .map(|t| t.format("%H:%M").to_string())
+                    .unwrap_or_default(),
                 draft: self
                     .flow
                     .rooms
@@ -391,10 +437,7 @@ impl Inbox {
                 unread: entry.unread,
             };
             if self.chats.get(&row) != Some(&chat) {
-                if let Some(card) = self.cards.get_mut(&row) {
-                    card.reconcile_with(&mut self.ui, &self.template, &view::card(&chat))
-                        .unwrap();
-                }
+                self.dirty = true;
                 self.chats.insert(row, chat);
             }
         }

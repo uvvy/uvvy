@@ -1,8 +1,21 @@
-absolute {
-    caption key="counter" text=gallery.counter style.color="#a9c5e1" style.font-size=15 absolute.left=24 absolute.top=20 absolute.right=130 absolute.height=26
-    chip key="close" text="Close  ×" style.background="#243750" style.color="#ebf4ff" style.font-size=15 absolute.width=90 absolute.right=20 absolute.top=12 absolute.height=36
-    chip key="back" text="‹" style.background="#243750" style.color="#91eed5" style.font-size=22 absolute.left=16 absolute.bottom=26 absolute.width=42 absolute.height=42
-    chip key="next" text="›" style.background="#243750" style.color="#91eed5" style.font-size=22 absolute.right=16 absolute.bottom=26 absolute.width=42 absolute.height=42
-    caption key="status" text=gallery.status style.font-size=14 style.color="#91eed5" absolute.left=78 absolute.bottom=66 absolute.right=78 absolute.height=21
-    caption key="caption" text=gallery.caption style.font-size=16 style.color="#edf4ff" absolute.left=78 absolute.bottom=10 absolute.right=78 absolute.height=51
+column left=16 right=16 top=12 bottom=16 gap=8 align="stretch" {
+    grid key="titleBar" columns=[1fr, 90] rows=[36] gap=12 {
+        row key="titleLine" align="center" {
+            caption key="counter" text=gallery.counter style.color="#a9c5e1" style.font-size=15 flex.weight=1
+        }
+        chip key="close" text="Close  ×" style.background="#243750" style.color="#ebf4ff" style.font-size=15 grid.column=1
+    }
+    stack key="canvas" flex.weight=1 {}
+    row key="navigation" gap=14 align="center" {
+        grid key="previousSlot" columns=[42] rows=[42] flex.shrink=0 {
+            chip key="back" text="‹" style.background="#243750" style.color="#91cdf5" style.font-size=22
+        }
+        grid key="metadata" columns=1 rows=[20, 50] flex.weight=1 {
+            caption key="status" text=gallery.status style.font-size=14 style.color="#91cdf5"
+            caption key="caption" text=gallery.caption style.font-size=16 style.color="#edf4ff" multiline=true grid.row=1
+        }
+        grid key="nextSlot" columns=[42] rows=[42] flex.shrink=0 {
+            chip key="next" text="›" style.background="#243750" style.color="#91cdf5" style.font-size=22
+        }
+    }
 }

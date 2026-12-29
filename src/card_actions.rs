@@ -24,7 +24,7 @@ impl Card {
                 })
             })
             .collect();
-        let shape = measure.styled(&self.body, 16., 1., width, &styles);
+        let shape = measure.styled(&self.body, 14., 1., width, &styles);
         (shape, styles)
     }
 
@@ -40,9 +40,9 @@ impl Card {
         let mut decorations = Decorations::default();
         for span in &self.spans {
             let (factor, color) = match span.mark {
-                Mark::Strike => (0.53, 0xb7c9dcff),
-                Mark::Underline | Mark::Link(_) => (0.9, 0x82e4caff),
-                Mark::Code => (0., 0x304360ff),
+                Mark::Strike => (0.53, 0x52636cff),
+                Mark::Underline | Mark::Link(_) => (0.9, 0x199de0ff),
+                Mark::Code => (0., 0xe4e9efff),
                 _ => continue,
             };
             for mut rect in shape.selection(Caret::at(span.range.start), Caret::at(span.range.end))
@@ -56,9 +56,9 @@ impl Card {
         }
         for (range, action) in &self.actions {
             let color = match action {
-                Action::Vote(_) if self.body[range.clone()].starts_with('●') => 0x236459ff,
-                Action::Vote(_) => 0x354c6aff,
-                Action::Reveal | Action::React => 0x294962ff,
+                Action::Vote(_) if self.body[range.clone()].starts_with('●') => 0xb8edcfff,
+                Action::Vote(_) => 0xd6edffff,
+                Action::Reveal | Action::React => 0xd6edffff,
                 _ => continue,
             };
             for mut rect in shape.selection(Caret::at(range.start), Caret::at(range.end)) {
@@ -68,7 +68,7 @@ impl Card {
         }
         if let Some(s) = selection.filter(|s| s.key == self.key) {
             for rect in shape.selection(s.anchor, s.focus) {
-                decorations.marks.push((rect, 0x446388ff));
+                decorations.marks.push((rect, 0x9ed4fcff));
             }
         }
         ui.world
@@ -105,14 +105,19 @@ impl timeline::Timeline {
             self.selection.as_ref().filter(|s| s.dragging)?.key
         };
         let item = self.items.iter().find(|c| c.key == key)?;
-        let top = self.list.row_top(key)? as f32 + item.body_top((self.size.width - 40.).max(1.));
-        let x = point[0] - 20.;
+        let width = self.geometry[&key].width;
+        let top = self.list.row_top(key)? as f32 + item.body_top(width);
+        let x = point[0]
+            - if item.mine {
+                self.size.width - 27. - width
+            } else {
+                27.
+            };
         let y = point[1] - top;
-        let width = (self.size.width - 40.).max(1.);
         let row_y = point[1] - self.list.row_top(key)? as f32;
         if let Some((_, tile)) = item.tiles.iter().enumerate().find(|(index, _)| {
             let rect = item.tile_rect(*index, width);
-            (rect.x..rect.x + rect.size.width).contains(&x)
+            (rect.x..rect.x + rect.size.width).contains(&(x + 11.))
                 && (rect.y..rect.y + rect.size.height).contains(&row_y)
         }) {
             if down {

@@ -144,10 +144,7 @@ impl Inbox {
         let unread = chat.unread;
         chat.draft.clone_from(draft);
         chat.refresh(&self.accounts.store);
-        if let Some(card) = self.cards.get_mut(&row) {
-            card.reconcile_with(&mut self.ui, &self.template, &view::card(chat))
-                .unwrap();
-        }
+        self.dirty = true;
         if resized || unread != chat.unread || !self.query.is_empty() {
             self.rebuild(false);
         }

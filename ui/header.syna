@@ -1,10 +1,12 @@
-absolute {
-    caption key="inbox" text=inbox.title style.color="#f4f6ff" style.font-size=24 absolute.left=18 absolute.top=13
-    caption key="source" text=inbox.source style.color="#83e4c9" style.font-size=13 absolute.right=18 absolute.top=22
-    caption key="filter" text=inbox.filter style.color="#b9c6db" style.font-size=14 absolute.left=19 absolute.top=55 absolute.right=153 absolute.height=20
-    chip key="discover" text="Search" style.color="#82e4ca" style.background="#203247" style.font-size=13 absolute.right=71 absolute.top=49 absolute.width=72 absolute.height=27
-    caption key="total" text=inbox.total style.color="#b9c6db" style.font-size=13 absolute.right=18 absolute.top=55
-    chip key="all" style.background=(inbox.all ? "#1c4449" : "#1a273a") text="All chats" style.color=(inbox.all ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=14 absolute.top=81 absolute.width=101 absolute.height=31
-    chip key="unread" style.background=(inbox.unread ? "#1c4449" : "#1a273a") text="Unread" style.color=(inbox.unread ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=127 absolute.top=81 absolute.width=101 absolute.height=31
-    chip key="drafts" style.background=(inbox.drafts ? "#1c4449" : "#1a273a") text="Drafts" style.color=(inbox.drafts ? "#82e4ca" : "#91a4be") style.font-size=14 absolute.left=240 absolute.top=81 absolute.width=101 absolute.height=31
+column align="stretch" left=11 right=11 top=9 bottom=10 {
+    grid key="searchBar" columns=1 rows=[35] {
+        chip key="surface" text=" " style.background="#f1f1f1" style.font-size=12 round=true
+        row key="quickSearch" align="center" gap=6 left=16 right=4 {
+            caption key="filter" text=inbox.filter style.color=(inbox.typing ? "#172a3d" : "#87949e") style.font-size=13 flex.weight=1
+            caption key="source" text=inbox.source style.color="#758796" style.font-size=11
+            grid key="more" columns=[26] rows=[30] flex.shrink=0 {
+                symbol key="discover" text="Find" style.color="#85939d"
+            }
+        }
+    }
 }

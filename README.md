@@ -108,7 +108,7 @@ Closing the window or disconnecting keeps the login for next time.
 Signing out or receiving a session revocation from the service removes
 that slot’s saved login. A connection error leaves it intact.
 
-- Press F9 or click Accounts to manage two slots per protocol. Use the
+- Press F9 or click the top-left menu to manage two slots per protocol. Use the
   arrows to select a slot. Type or paste with Ctrl+V. Enter continues
   and Escape cancels a prompt. F6 disconnects the selected account
   while keeping the saved session. Sign out requires confirmation.
@@ -129,7 +129,7 @@ Never put account secrets in arguments, environment variables or source files.
 
 ## Search and organization
 
-Click **Search** or press **Ctrl+K**. The first list combines loaded chats
+Click the magnifying glass in the inbox or press **Ctrl+K**. The first list combines loaded chats
 and matching messages from every account. Use **All results ▾** or Tab
 to choose a collection. Open a chat first for **This chat**, **Members**,
 **Admins** or **Banned**. Blocked people belong to an account.
@@ -186,24 +186,37 @@ Fixture preferences persist beside `UVVY_FIXTURE_STATE` when configured.
 
 ## Read and reply
 
-At 760 logical pixels and above, opening a chat puts it beside the inbox.
-Below that width, use **‹ Chats** to return. The inbox starts with keyboard
+From 760 logical pixels, the inbox stays beside the conversation. A
+centered prompt appears on the wallpaper until you open a chat. Below
+760 pixels, use the back arrow to return. The inbox starts with keyboard
 focus. Type to filter names, accounts, previews and drafts. Select with
 the arrow keys and press Enter, or click a chat. Escape clears a filter.
 
+The [folder rail](ui/folders.syna) has All chats, Unread and Drafts,
+shortcuts to loaded account folders, the full folder browser and saved
+filters. Shortcuts show their account and unread chat count. Choose
+All chats to leave a folder. Small windows keep the full browser available
+when the shortcuts no longer fit.
+
+Visible live chats request small Telegram profile pictures or Matrix room
+avatars, up to three at once. Leaving the inbox cancels pending requests.
+The decoded cache is in memory and scoped to the signed-in session. An
+unavailable photo falls back to initials. Account badges remain visible.
+
 The two **Field notes** rows belong to different accounts. T marks Telegram
 Personal, M marks Matrix Work and C marks Matrix Community. Run with
-`UVVY_MONO_BADGES=1` to give the badges the same color. The composer always
-shows the account that will send the message.
+`UVVY_MONO_BADGES=1` to give the badges the same color. The badge beside the
+emoji button identifies the sending account. Click the smiley to choose
+an emoji and insert it in the draft.
 
 | Control | Effect |
 |---|---|
 | Ctrl+1, Ctrl+2, Ctrl+3 | Switch between All chats, Unread and Drafts. |
 | Tab | Move between the inbox, history and composer when available. |
 | Up, Down, Page Up, Page Down, Home, End | Navigate the focused list. |
-| Find or Ctrl+F | Search the open chat. Try `#plans` and press Enter for the next match. |
-| Done or Escape during search | Restore the previous reading position, draft and focus. |
-| Reply, Ctrl+R or Enter in history | Quote the selected message. Cancel clears the quote. |
+| Conversation magnifying glass or Ctrl+F | Search the open chat. Try `#plans` and press Enter for the next match. |
+| Close icon or Escape during search | Restore the previous reading position, draft and focus. |
+| Reply arrow, Ctrl+R or Enter in history | Quote the selected message. Cancel clears the quote. |
 | Enter in the composer | Send the draft. Shift+Enter inserts a line break. |
 | Escape | Return from the composer to history or from history to the inbox. |
 | Latest | Jump to the newest message and clear the unread count. |
@@ -318,12 +331,34 @@ and check the new rows. All five files are checked before applying a batch. A sy
 view active and prints a diagnostic. The regular build uses generated
 descriptions without development watchers.
 
-The [search panel](ui/search.syna) and [result card](ui/search-hit.syna)
-are compiled when you build Uvvy. Restart after changing them.
+Rebuild after editing the [search panel](ui/search.syna),
+[result card](ui/search-hit.syna), [gallery](ui/gallery.syna),
+[account panel](ui/accounts.syna), [folder rail](ui/folders.syna) or
+[empty pane](ui/empty.syna).
 
-Chat rows grow from 72 to 94 pixels for drafts. Message height depends on
-wrapped text, a quote and the [reserved media grid](src/inline.rs). Keep geometry changes in
-sync with [timeline measurement](src/timeline.rs). The example postcard
+The descriptors use flex rows and columns, grids and wrapping media tiles.
+The folder rail is 72 pixels wide. In split view the chat list takes
+33% of the window, clamped to 270–420 pixels. Its search header is
+54 pixels high. Chat rows start at 62 pixels. Folder tags add 10 pixels
+and drafts add 22. [Syna paint layers](src/art.rs) draw the original
+wallpaper and toolbar icons.
+
+Text bubbles fit their content up to 430 pixels. Message height depends on
+wrapped text, a quote and the [reserved media grid](src/inline.rs). Keep
+bubble insets in sync with [timeline measurement](src/timeline.rs) and
+[selection geometry](src/card_actions.rs). Preserve the composer’s
+`entryLine/editor/well/input` slot when changing its layout. The native
+editor follows that slot and keeps its selection across reloads. The
+search field and gallery image follow their own slots.
+
+To render synthetic conversations with the desktop font stack, use an
+existing output directory and run the fixture tests from this checkout.
+
+```sh
+UVVY_CAPTURE_DIR=/tmp UVVY_CAPTURE_DESKTOP_FONTS=1 cargo test --locked product_test
+```
+
+The example postcard
 comes from Syna’s list-window demo. [View bindings](src/view.rs) consume
 [conversation state](src/workflow.rs) independently of mounted rows.
 [Session handling](src/session.rs) owns fixture delivery and restart.

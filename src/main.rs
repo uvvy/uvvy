@@ -1,4 +1,5 @@
 #![cfg_attr(feature = "live", recursion_limit = "256")]
+mod art;
 mod cache_bench;
 mod card_actions;
 mod cli;
@@ -12,6 +13,7 @@ mod live;
 mod model;
 #[cfg(test)]
 mod product_test;
+mod rail;
 mod replay;
 mod rich;
 mod search;
@@ -21,6 +23,7 @@ mod view;
 mod workflow;
 
 use domain::{Connection, Conversation, Packet};
+use inline::MediaParts;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -37,19 +40,21 @@ use syna::{
 };
 use syna_declarative::{Registry, Screen, syntax::Document};
 use timeline::Timeline;
+use view::Parts;
 use workflow::{Delivery, Focus, Position, Workflow};
 
 const DESKTOP: Size = Size {
     width: 1060.,
     height: 748.,
 };
-const ROW: f32 = 72.;
-const HEADER: f32 = 121.;
+const ROW: f32 = 62.;
+const HEADER: f32 = 54.;
+const RAIL: f32 = 72.;
 const SIZE: Size = Size {
     width: 440.,
     height: 736.,
 };
-const BASE: u32 = 0x141c2bff;
+const BASE: u32 = 0xffffffff;
 
 fn fill(ui: &mut Ui, entity: Entity, color: u32) {
     ui.world
@@ -136,6 +141,12 @@ struct Inbox {
     cards: BTreeMap<u64, Screen<()>>,
     registry: Arc<Registry<()>>,
     template: Document,
+    rail: Screen<()>,
+    folders: Document,
+    idle: Screen<()>,
+    idle_root: Container,
+    highlighted: Option<u64>,
+    shortcuts: rail::Rail,
     header: Screen<()>,
     heading: Document,
     before_filter: Option<(u64, f64)>,
@@ -157,11 +168,32 @@ impl Inbox {
         let mut ui = Ui::default();
         ui.layout.set_text(engine()?, 1.);
         let shell = ui.container(Absolute::default());
-        let root = shell.child(&mut ui, Flex::default());
+        fill(&mut ui, shell.0, 0xe1e5e9ff);
+        let root = shell.row(&mut ui, 0.);
         fill(&mut ui, root.0, BASE);
+        let nav = root.child(&mut ui, Stack::default());
+        fill(&mut ui, nav.0, 0x293a4cff);
+        ui.world
+            .set(nav.0, Attached::<FlexItem>::VALUE, FlexItem::fixed(RAIL))
+            .unwrap();
+        let rail = view::registry(false).screen(nav);
+        let folders = include!(concat!(env!("OUT_DIR"), "/folders.rs"));
+        let inbox = root.child(&mut ui, Flex::default());
+        ui.world
+            .set(inbox.0, Attached::<FlexItem>::VALUE, FlexItem::weighted(1.))
+            .unwrap();
         let timeline = Timeline::new(&mut ui, shell, engine()?)?;
-        let banner = root.child(&mut ui, Stack::default());
-        fill(&mut ui, banner.0, 0x101725ff);
+        let idle_root = shell.child(&mut ui, Stack::default());
+        let idle_doc = include!(concat!(env!("OUT_DIR"), "/empty.rs"));
+        let idle = view::registry(false)
+            .mount_with(
+                &mut ui,
+                idle_root,
+                &idle_doc,
+                &view::header("", "", 0, [0, 0]),
+            )
+            .map_err(|e| e.to_string())?;
+        let banner = inbox.child(&mut ui, Stack::default());
         ui.world
             .set(
                 banner.0,
@@ -171,7 +203,7 @@ impl Inbox {
             .unwrap();
         let header = view::registry(false).screen(banner);
         let mut list = KeyedList::new(&mut ui);
-        ui.world.attach(root.0, list.root.0).unwrap();
+        ui.world.attach(inbox.0, list.root.0).unwrap();
         ui.world
             .insert(list.root.0, syna::input::Interactive::default())
             .unwrap();
@@ -193,6 +225,12 @@ impl Inbox {
             finder: search::Finder::default(),
             root: shell,
             left: root,
+            rail,
+            folders,
+            idle,
+            idle_root,
+            highlighted: None,
+            shortcuts: Default::default(),
             timeline,
             flow: Workflow::default(),
             cursor: [0., 0.],
@@ -234,15 +272,20 @@ impl Inbox {
     }
 
     fn split(&self) -> bool {
-        self.size.width >= 760. && self.flow.active.is_some()
+        self.size.width >= 760.
     }
     fn left_width(&self) -> f32 {
-        if self.split() { 364. } else { self.size.width }
+        if self.split() {
+            RAIL + (self.size.width * 0.33).round().clamp(270., 420.)
+        } else {
+            self.size.width
+        }
     }
     fn left_visible(&self) -> bool {
         self.flow.active.is_none() || self.split()
     }
     fn resize(&mut self, size: Size) {
+        self.dirty |= self.size.height != size.height;
         self.size = size;
         let width = self.left_width();
         let x = if self.split() {
@@ -259,11 +302,41 @@ impl Inbox {
         } else {
             size.width
         };
-        timeline::place(&mut self.ui, self.timeline.pane.0, x, 0., w, size.height);
+        let idle = self.flow.active.is_none();
+        timeline::place(
+            &mut self.ui,
+            self.idle_root.0,
+            if idle { x } else { size.width },
+            0.,
+            w,
+            size.height,
+        );
+        timeline::place(
+            &mut self.ui,
+            self.timeline.pane.0,
+            if idle { size.width } else { x },
+            0.,
+            w,
+            size.height,
+        );
+        if self.timeline.size.width != w
+            || self.timeline.size.height != size.height - timeline::TOP - timeline::BAR
+        {
+            let paper = art::wallpaper(Size {
+                width: w,
+                height: size.height,
+            });
+            for panel in [self.idle_root.0, self.timeline.pane.0] {
+                self.ui
+                    .world
+                    .set(panel, PaintStyle::LAYERS, paper.clone())
+                    .unwrap();
+            }
+        }
         self.list.resize_window(
             Size {
                 height: (size.height - HEADER).max(0.),
-                width,
+                width: (width - RAIL).max(1.),
             },
             ListAnchor::Leading,
         );
@@ -274,11 +347,7 @@ impl Inbox {
         for chat in self.chats.values_mut() {
             chat.account.tint = "#536278";
         }
-        for (key, screen) in &mut self.cards {
-            screen
-                .reconcile_with(&mut self.ui, &self.template, &view::card(&self.chats[key]))
-                .unwrap();
-        }
+        self.dirty = true;
     }
 
     fn filter(&mut self) {
@@ -286,6 +355,13 @@ impl Inbox {
     }
 
     fn rebuild(&mut self, query_changed: bool) {
+        if self.shortcuts.active.as_ref().is_some_and(|group| {
+            !self.finder.metadata.iter().any(|(target, meta)| {
+                target.session == group.session && meta.groups.contains(&group.name)
+            })
+        }) {
+            self.shortcuts.active = None;
+        }
         let query = search::query::Query::new(&self.query);
         let term = self.query.trim();
         self.finder.invalidate();
@@ -300,6 +376,16 @@ impl Inbox {
                             .store
                             .room(chat.target)
                             .is_some_and(|room| room.access == domain::Access::Member)
+                })
+            })
+            .filter(|chat| {
+                self.shortcuts.active.as_ref().is_none_or(|group| {
+                    chat.target.session == group.session
+                        && self
+                            .finder
+                            .metadata
+                            .get(&chat.target)
+                            .is_some_and(|meta| meta.groups.contains(&group.name))
                 })
             })
             .filter(|chat| match self.flow.folder {
@@ -340,16 +426,7 @@ impl Inbox {
                     },
                 )
             })
-            .map(|chat| {
-                (
-                    chat.key,
-                    if chat.draft.is_empty() {
-                        ROW
-                    } else {
-                        ROW + 22.
-                    },
-                )
-            })
+            .map(|chat| (chat.key, chat.height()))
             .collect();
         if !term.is_empty() && self.before_filter.is_none() {
             self.before_filter = self.list.selected().map(|key| (key, self.list.offset()));
@@ -422,13 +499,8 @@ impl Inbox {
             if *chat == prior {
                 continue;
             }
-            self.dirty |= self.list.selected() == Some(key);
+            self.dirty = true;
             refilter |= !self.query.is_empty() && prior.preview != chat.preview;
-            if let Some(screen) = self.cards.get_mut(&key) {
-                screen
-                    .reconcile_with(&mut self.ui, &self.template, &view::card(chat))
-                    .unwrap();
-            }
         }
         if changed {
             self.refresh_thread();
@@ -498,8 +570,19 @@ impl Inbox {
         }
         self.chrome();
         let connected = self.connected_mode();
+        #[cfg(feature = "live")]
+        let visible = self.left_visible() && !self.finder.open() && self.gallery.current.is_none();
         let ui = &mut self.ui;
         let selected = self.list.selected();
+        let active = self
+            .flow
+            .active
+            .and_then(|id| self.accounts.rows.get(&id).copied());
+        let refresh = self.dirty || self.highlighted != active;
+        if self.dirty {
+            self.shortcuts
+                .refresh(&self.chats, &self.finder, self.size.height);
+        }
         if self.dirty || self.shown != selected {
             let source = match selected {
                 _ if self.forward.is_some() => "Forward to… · Esc cancels".into(),
@@ -513,19 +596,39 @@ impl Inbox {
                 }
                 None => "No matches".into(),
             };
+            let folder = if self.shortcuts.active.is_some() {
+                usize::MAX
+            } else {
+                self.flow.folder
+            };
+            let mut model = view::header(&source, &self.query, folder, self.shortcuts.counts);
+            self.shortcuts.populate(&mut model);
             self.header
-                .reconcile_with(
-                    ui,
-                    &self.heading,
-                    &view::header(
-                        &source,
-                        &self.query,
-                        self.count,
-                        self.flow.folder,
-                        connected,
-                    ),
-                )
+                .reconcile_with(ui, &self.heading, &model)
                 .unwrap();
+            self.rail.reconcile_with(ui, &self.folders, &model).unwrap();
+            for (entity, key) in self.shortcuts.buttons(&self.rail) {
+                fill(
+                    ui,
+                    entity,
+                    if self.shortcuts.active.as_ref() == Some(key) {
+                        0x17212bff
+                    } else {
+                        0x293a4cff
+                    },
+                );
+            }
+            for (index, key) in ["all", "unread", "drafts"].iter().enumerate() {
+                fill(
+                    ui,
+                    self.rail.entity(&[key]).unwrap(),
+                    if folder == index {
+                        0x17212bff
+                    } else {
+                        0x293a4cff
+                    },
+                );
+            }
             self.dirty = false;
             self.shown = selected;
         }
@@ -536,33 +639,66 @@ impl Inbox {
         for (_, screen) in self.cards.extract_if(.., |key, _| !retained.contains(key)) {
             screen.unmount(ui);
         }
+        let mut mounted = BTreeSet::new();
         self.list.reconcile(ui, |ui, key| {
             let row = ui.container(Stack::default());
-            let screen = self
-                .registry
-                .mount_with(ui, row, &self.template, &view::card(&self.chats[&key]))
-                .unwrap();
-            self.cards.insert(key, screen);
+            self.cards.insert(key, self.registry.screen(row));
+            mounted.insert(key);
             row
         });
+        #[cfg(feature = "live")]
+        if let Some(live) = &mut self.live {
+            let targets = if visible && !live.open {
+                self.list
+                    .rows()
+                    .map(|(key, _)| self.chats[&key].target)
+                    .collect()
+            } else {
+                BTreeSet::new()
+            };
+            live.show_avatars(targets);
+        }
+
         let mut frame = Frame::new(now, ui.reduced_motion);
         self.header.update(ui, &mut frame).unwrap();
+        self.rail.update(ui, &mut frame).unwrap();
+        if self.flow.active.is_none() {
+            self.idle.update(ui, &mut frame).unwrap();
+        }
         for (key, entity) in self.list.rows() {
+            let current = active == Some(key);
+            let focused = selected == Some(key) && self.flow.focus == Focus::Inbox;
             fill(
                 ui,
                 entity,
-                if selected == Some(key) {
-                    0x293d53ff
+                if current {
+                    0x419fd9ff
+                } else if focused {
+                    0xeef5faff
                 } else {
                     BASE
                 },
             );
-            self.cards
-                .get_mut(&key)
-                .unwrap()
-                .update(ui, &mut frame)
-                .unwrap();
+            let card = self.cards.get_mut(&key).unwrap();
+            if refresh || mounted.contains(&key) {
+                card.reconcile_with(ui, &self.template, &view::card(&self.chats[&key], current))
+                    .unwrap();
+            }
+            card.update(ui, &mut frame).unwrap();
+            #[cfg(feature = "live")]
+            if let Some(live) = &self.live
+                && let Some(slot) = card.entity(&["portrait", "photo"])
+            {
+                if let Some(image) = live.avatar(self.chats[&key].target) {
+                    ui.world
+                        .set(slot, PaintStyle::BITMAP, image.clone())
+                        .unwrap();
+                } else {
+                    ui.world.clear(slot, PaintStyle::BITMAP).unwrap();
+                }
+            }
         }
+        self.highlighted = active;
         if self.flow.active.is_some() {
             self.timeline.redraw(
                 ui,
@@ -587,12 +723,20 @@ impl Inbox {
         self.draw_search(&mut frame);
         let ui = &mut self.ui;
         let stats = ui
-            .update_frame(
+            .update_frame_with_layout(
                 Rect {
                     size: self.size,
                     ..Default::default()
                 },
                 frame,
+                |ui| {
+                    let mut changed = self.flow.active.is_some() && self.timeline.fit_editor(ui);
+                    if let Some(panel) = &mut self.finder.panel {
+                        changed |= panel.fit_editor(ui);
+                    }
+                    changed |= self.gallery.fit_image(ui);
+                    Ok(changed)
+                },
             )
             .unwrap();
         let transaction = self
@@ -707,11 +851,7 @@ impl Application for Inbox {
                         app.heading = doc.clone();
                         app.dirty = true;
                     } else {
-                        for (key, screen) in &mut app.cards {
-                            screen
-                                .reconcile_with(&mut app.ui, doc, &view::card(&app.chats[key]))
-                                .unwrap();
-                        }
+                        app.dirty = true;
                         app.template = doc.clone();
                     }
                 },

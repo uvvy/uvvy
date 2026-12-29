@@ -1,6 +1,22 @@
-absolute {
-    caption key="source" text=bar.source style.color="#8fdccf" style.font-size=13 absolute.left=16 absolute.top=10 absolute.right=117 absolute.height=21
-    caption key="action" text=bar.action style.color="#ffca97" style.font-size=14 absolute.right=12 absolute.top=9 absolute.width=96 absolute.height=23
-    caption key="hint" text=bar.hint style.color="#b8c5dc" style.font-size=13 absolute.left=16 absolute.top=35 absolute.right=16 absolute.height=21
-    chip key="send" text=bar.send style.background="#82e4ca" style.color="#0e3036" style.font-size=15 absolute.right=14 absolute.top=63 absolute.width=68 absolute.height=42
+column align="stretch" left=6 right=4 top=2 bottom=2 {
+    row key="entryLine" align="center" flex.weight=1 {
+        grid key="actions" columns=[40] rows=[42] flex.shrink=0 {
+            symbol key="action" text=bar.action style.color="#8295a1"
+        }
+        grid key="editor" columns=[1fr,22,26,36] rows=[42] gap=4 flex.weight=1 {
+            column key="well" align="stretch" left=6 right=4 top=10 bottom=10 {
+                stack key="input" flex.weight=1 {}
+            }
+            row key="placeholder" left=6 align="center" {
+                caption key="hint" text=bar.hint style.color="#909fa9" style.font-size=13 flex.weight=1
+            }
+            row key="account" grid.column=1 center=true {
+                grid key="circle" columns=[20] rows=[20] {
+                    disc key="source" text=bar.source diameter=20 style.background=bar.tint style.color="#ffffff" style.font-size=10
+                }
+            }
+            symbol key="emoji" text=bar.emoji style.color="#8295a1" grid.column=2
+            symbol key="send" text=bar.send style.color="#419fd9" grid.column=3
+        }
+    }
 }

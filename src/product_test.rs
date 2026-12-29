@@ -29,8 +29,14 @@ impl DerefMut for Driver {
 
 impl Driver {
     fn new(size: Size) -> Self {
+        let app = if std::env::var_os("UVVY_CAPTURE_DESKTOP_FONTS").is_some() {
+            Inbox::with_fonts(&desktop_fonts())
+        } else {
+            Inbox::new()
+        }
+        .unwrap();
         let mut d = Self {
-            window: Window::new(Inbox::new().unwrap(), || {}),
+            window: Window::new(app, || {}),
             clipboard: MemoryClipboard::default(),
             now: Duration::ZERO,
         };
@@ -192,25 +198,25 @@ fn keyboard_product_path_survives_switch_during_ack() {
 fn pointer_and_accessibility_open_find_reply_and_retry() {
     for size in [WIDE, SIZE] {
         let mut d = Driver::new(size);
-        d.click([50., HEADER + 30.]);
+        d.click([RAIL + 50., HEADER + 30.]);
         let id = d.chats[&1].target;
         assert_eq!(d.flow.active, Some(id));
         d.tick();
         assert!(d.timeline.list.mounted(98).is_some());
         d.capture(if size == WIDE { "wide" } else { "compact" });
-        let search = d.timeline.top.entity(&["search"]).unwrap();
+        let search = d.timeline.top.part("search").unwrap();
         d.button(search);
         d.set_value("#plans");
         assert_eq!(d.timeline.list.selected(), Some(98));
-        let jump = d.timeline.top.entity(&["jump"]).unwrap();
+        let jump = d.timeline.top.part("jump").unwrap();
         d.access_click(jump, a11y::ROOT);
         assert_ne!(d.timeline.list.selected(), Some(98));
         d.access_click(search, a11y::ROOT);
-        let reply = d.timeline.bar.entity(&["action"]).unwrap();
+        let reply = d.timeline.bar.part("action").unwrap();
         d.button(reply);
         d.set_value("A reply");
         d.press(NamedKey::F7);
-        let send = d.timeline.bar.entity(&["send"]).unwrap();
+        let send = d.timeline.bar.part("send").unwrap();
         d.button(send);
         d.tick();
         assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Failed);
@@ -218,7 +224,7 @@ fn pointer_and_accessibility_open_find_reply_and_retry() {
         d.tick();
         d.tick();
         assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Confirmed);
-        let back = d.timeline.top.entity(&["back"]).unwrap();
+        let back = d.timeline.top.part("back").unwrap();
         d.button(back);
         let list = d.list.root.0;
         d.access_click(list, NodeId(4));
@@ -253,7 +259,7 @@ fn paging_media_and_reflow_preserve_a_fractional_anchor_and_only_follow_at_end()
     d.press(NamedKey::F3);
     assert_eq!(d.flow.rooms[&id].newer, 1);
     assert_eq!(Position::capture(&d.timeline.list).leading, before.leading);
-    let jump = d.timeline.top.entity(&["jump"]).unwrap();
+    let jump = d.timeline.top.part("jump").unwrap();
     d.button(jump);
     assert_eq!(d.flow.rooms[&id].newer, 0);
     d.press(NamedKey::F3);
@@ -312,7 +318,7 @@ fn unresolved_delivery_requires_user_check_and_cannot_duplicate() {
     d.press(NamedKey::F2);
     d.tick();
     assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Review);
-    let check = d.timeline.bar.entity(&["action"]).unwrap();
+    let check = d.timeline.bar.part("action").unwrap();
     d.button(check);
     d.tick();
     assert_eq!(d.flow.rooms[&id].sends[0].status, Delivery::Confirmed);
@@ -396,7 +402,7 @@ fn matrix_badges_are_distinct_without_color_and_restricted_rooms_block_writes() 
     d.paint();
     assert_eq!(d.chats[&2].account.tint, d.chats[&3].account.tint);
     for (key, badge) in [(2, "M"), (3, "C")] {
-        let disc = d.cards[&key].entity(&["account"]).unwrap();
+        let disc = d.cards[&key].part("account").unwrap();
         let label = d.ui.world.children(disc).next().unwrap();
         assert_eq!(d.ui.world.resolve(label, Label::TEXT).unwrap().value, badge);
     }
@@ -425,15 +431,25 @@ fn reload_while_composing_preserves_draft_session_and_one_delivery() {
     d.tick();
     let id = d.flow.active.unwrap();
     let key = d.timeline.list.selected().unwrap();
-    let original = d.timeline.cards[&key].entity(&["body"]).unwrap();
+    let original = d.timeline.cards[&key].part("body").unwrap();
     let mut dev = d.development().unwrap();
+    let editor = d.timeline.field.root();
+    let before = d.ui.accessible_bounds(editor).unwrap();
+    let selection = d.timeline.field.editor().selection();
     let mut snapshot = Snapshot::read(1, dev.paths());
+    snapshot.files[3].1 = Ok(include_str!("../ui/composer.syna")
+        .replace("columns=[1fr,22,26,36]", "columns=[1fr,22,26,56]")
+        .into());
     snapshot.files[4].1 = Ok(include_str!("../ui/message.syna")
-        .replace("#ecf1fc", "#ffae55")
+        .replace("#142536", "#ffae55")
         .into());
     dev.apply_snapshot(&mut d, snapshot);
     d.paint();
-    assert_eq!(d.timeline.cards[&key].entity(&["body"]), Some(original));
+    assert_eq!(d.timeline.field.root(), editor);
+    assert_eq!(d.timeline.field.editor().selection(), selection);
+    let resized = d.ui.accessible_bounds(editor).unwrap();
+    assert!((before.size.width - resized.size.width - 20.).abs() < 1.);
+    assert_eq!(d.timeline.cards[&key].part("body"), Some(original));
     assert_eq!(
         d.ui.world
             .resolve(original, TextStyle::COLOR)
@@ -460,7 +476,7 @@ fn reload_while_composing_preserves_draft_session_and_one_delivery() {
     assert!(!d.ui.world.contains(original));
     d.timeline.list.apply(ListAction::Last);
     d.tick();
-    let recycled = d.timeline.cards[&key].entity(&["body"]).unwrap();
+    let recycled = d.timeline.cards[&key].part("body").unwrap();
     assert_eq!(
         d.ui.world
             .resolve(recycled, TextStyle::COLOR)
@@ -604,7 +620,7 @@ fn rich_cards_poll_reaction_copy_and_album_navigation() {
     d.paint();
     d.capture("rich-cards");
     let id = d.flow.active.unwrap();
-    let body = d.timeline.cards[&95].entity(&["body"]).unwrap();
+    let body = d.timeline.cards[&95].part("body").unwrap();
     let bounds = d.ui.accessible_bounds(body).unwrap();
     d.click([bounds.x + 32., bounds.y + 30.]);
     let poll = |d: &Driver| match &d.accounts.store.room(id).unwrap().messages[&95].body {
@@ -680,9 +696,7 @@ fn album_tiles_open_independently_and_replies_target_the_clicked_photo() {
         let target = d.flow.active.unwrap();
         assert!(d.timeline.list.row_top(92).is_none());
         for id in [93, 92] {
-            let pixels = d.timeline.cards[&93]
-                .entity(&[&id.to_string(), "pixels"])
-                .unwrap();
+            let pixels = d.timeline.cards[&93].pixels(&id.to_string()).unwrap();
             assert!(d.ui.world.resolve(pixels, PaintStyle::BITMAP).is_some());
             d.button(pixels);
             assert_eq!(d.gallery.current, Some((target, id)));
@@ -692,4 +706,130 @@ fn album_tiles_open_independently_and_replies_target_the_clicked_photo() {
         d.action();
         assert_eq!(d.flow.rooms[&target].reply, Some(92));
     }
+}
+
+#[test]
+fn bubbles_keep_their_edges_across_the_split_view_breakpoint() {
+    let mut d = Driver::new(WIDE);
+    d.open(1);
+    let target = d.flow.active.unwrap();
+    let mut sent = domain::Message::text(1000, "I’ll meet you there.");
+    sent.own = true;
+    sent.sender = "You".into();
+    sent.timestamp = 1798335720;
+    d.accounts.store.room_mut(target).unwrap().merge(sent);
+    d.refresh_thread();
+    for width in [360., 440., 759., 760., 1060., 1440.] {
+        let size = Size { width, ..WIDE };
+        d.event(Event::Viewport(Viewport { size, scale: 1. }));
+        d.timeline.list.apply(ListAction::Last);
+        d.paint();
+        let bounds = |key| {
+            let bubble = d.timeline.cards[&key].entity(&["bubble"]).unwrap();
+            d.ui.accessible_bounds(bubble).unwrap()
+        };
+        let outgoing = bounds(1000);
+        let incoming = bounds(100);
+        let left = if width >= 760. {
+            d.left_width() + 1.
+        } else {
+            0.
+        };
+        assert!(
+            (outgoing.x + outgoing.size.width - width + 16.).abs() < 1.,
+            "{width}: {outgoing:?}"
+        );
+        assert!(
+            (incoming.x - left - 16.).abs() < 1.,
+            "{width}: {incoming:?}"
+        );
+        let field = d.ui.accessible_bounds(d.timeline.field.root()).unwrap();
+        let send =
+            d.ui.accessible_bounds(d.timeline.bar.part("send").unwrap())
+                .unwrap();
+        assert!(field.size.width > 200. && field.x + field.size.width < send.x);
+        assert!((field.y + field.size.height / 2. - send.y - send.size.height / 2.).abs() < 1.);
+        assert!(outgoing.size.width < 230.);
+        assert!(incoming.size.width <= 430.);
+        if size == WIDE {
+            d.capture("conversation");
+        } else if width == 360. {
+            d.capture("narrow");
+        }
+    }
+}
+
+#[test]
+fn desktop_rail_and_conversation_match_reference_dimensions() {
+    let mut d = Driver::new(Size {
+        width: 954.,
+        height: 859.,
+    });
+    d.paint();
+    d.capture("desktop-inbox");
+    let list = d.ui.accessible_bounds(d.list.root.0).unwrap();
+    assert_eq!((list.x, list.y, list.size.width), (72., 54., 315.));
+    let idle = d.ui.accessible_bounds(d.idle_root.0).unwrap();
+    assert_eq!((idle.x, idle.size.width), (388., 566.));
+    let unread = d.rail.entity(&["unread"]).unwrap();
+    d.button(unread);
+    assert_eq!(d.flow.folder, 1);
+    let all = d.rail.entity(&["all"]).unwrap();
+    d.button(all);
+    assert_eq!(d.flow.folder, 0);
+    d.click([list.x + 40., list.y + 30.]);
+    d.paint();
+    assert_eq!(d.flow.active, Some(d.chats[&1].target));
+    let list = d.ui.accessible_bounds(d.timeline.list.root.0).unwrap();
+    assert_eq!((list.y, list.size.height), (55., 758.));
+    d.capture("desktop-chat");
+    let emoji = d.timeline.bar.part("emoji").unwrap();
+    d.button(emoji);
+    assert!(d.finder.open());
+    d.press(NamedKey::Enter);
+    assert!(!d.finder.open());
+    assert!(!d.timeline.field.editor().text().is_empty());
+}
+
+#[test]
+fn native_shortcuts_separate_equal_folder_names_and_collapse_on_short_windows() {
+    let mut d = Driver::new(WIDE);
+    for (row, group) in [
+        (1, "Travel"),
+        (2, "Travel"),
+        (4, "News"),
+        (5, "Work"),
+        (7, "Family"),
+    ] {
+        let id = d.chats[&row].target;
+        d.finder.metadata.entry(id).or_default().groups = vec![group.to_owned()];
+        d.chats.get_mut(&row).unwrap().tag = group.to_uppercase();
+    }
+    d.rebuild(false);
+    d.paint();
+    d.capture("folders");
+    for key in [1, 2] {
+        let target = d.chats[&key].target;
+        let button = d
+            .shortcuts
+            .buttons(&d.rail)
+            .find_map(|(id, folder)| {
+                (folder.name == "Travel" && folder.session == target.session).then_some(id)
+            })
+            .unwrap();
+        d.button(button);
+        assert_eq!(d.count, 1);
+        assert_eq!(d.list.selected(), Some(key));
+    }
+    d.event(Event::Viewport(Viewport {
+        size: Size {
+            width: 360.,
+            height: 380.,
+        },
+        scale: 1.,
+    }));
+    assert!(d.shortcuts.tabs.is_empty());
+    let all = d.rail.entity(&["all"]).unwrap();
+    d.button(all);
+    assert_eq!(d.count, 1000);
 }

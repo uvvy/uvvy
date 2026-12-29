@@ -1,10 +1,10 @@
 use super::*;
 use syna::edit::Lines;
 use syna_text_field::{MountedField, TextField};
-use workflow::{Card, Delivery, Focus, Position};
+use workflow::{Card, Delivery, Position};
 
-pub const TOP: f32 = 80.;
-pub const BAR: f32 = 122.;
+pub const TOP: f32 = 55.;
+pub const BAR: f32 = 46.;
 
 pub fn place(ui: &mut Ui, entity: Entity, x: f32, y: f32, width: f32, height: f32) {
     ui.world
@@ -22,10 +22,55 @@ pub fn place(ui: &mut Ui, entity: Entity, x: f32, y: f32, width: f32, height: f3
         .unwrap();
 }
 
+// The editable widget survives descriptor reloads, including its cursor and IME.
+// Let the descriptor arrange its slot and move the native sibling into that
+// window-space rectangle before Syna publishes the frame's input geometry.
+pub fn fit_native(ui: &mut Ui, entity: Entity, rect: Rect) -> bool {
+    if ui.layout.allocated_slot(entity) == Some(rect) {
+        return false;
+    }
+    let parent = ui.world.parent(entity).unwrap();
+    let origin = ui.layout.allocated_slot(parent).unwrap();
+    place(
+        ui,
+        entity,
+        rect.x - origin.x,
+        rect.y - origin.y,
+        rect.size.width,
+        rect.size.height,
+    );
+    true
+}
+
+pub fn prepare_editor(ui: &mut Ui, field: &mut MountedField, well: Entity, color: u32) {
+    fill(ui, well, color);
+    if let Some(slot) = ui.layout.allocated_slot(field.root())
+        && slot.size.width > 0.
+        && slot.size.height > 0.
+    {
+        field.update(ui, slot.size);
+    }
+}
+
+pub fn fit_editor(ui: &mut Ui, field: &mut MountedField, input: Option<Entity>) -> bool {
+    let slot = input
+        .and_then(|id| ui.layout.allocated_slot(id))
+        .unwrap_or_default();
+    if !fit_native(ui, field.root(), slot) {
+        return false;
+    }
+    if slot.size.width > 0. && slot.size.height > 0. {
+        field.update(ui, slot.size);
+    }
+    true
+}
+
 pub struct Timeline {
     pub pane: Container,
     pub list: KeyedList,
     pub items: Vec<Card>,
+    // Text column width and total virtual row height for each card.
+    pub geometry: BTreeMap<u64, Size>,
     pub cards: BTreeMap<u64, Screen<()>>,
     pub field: MountedField,
     pub top: Screen<()>,
@@ -45,6 +90,7 @@ pub struct Timeline {
     pub(crate) size: Size,
     top_root: Entity,
     bar_root: Entity,
+    editable: bool,
 }
 
 fn editor(ui: &mut Ui, pane: Container) -> Result<MountedField, String> {
@@ -61,9 +107,9 @@ fn editor(ui: &mut Ui, pane: Container) -> Result<MountedField, String> {
     )
     .ok_or("composer font unavailable")?;
     ui.world
-        .set(field.root(), Theme::PANEL, 0x101a2bff)
+        .set(field.root(), Theme::PANEL, 0x00000000)
         .unwrap();
-    ui.world.set(field.root(), Theme::TEXT, 0xf5f8ffff).unwrap();
+    ui.world.set(field.root(), Theme::TEXT, 0x132339ff).unwrap();
     Ok(field)
 }
 
@@ -75,6 +121,7 @@ impl Timeline {
             screen.unmount(ui);
         }
         self.items.clear();
+        self.geometry.clear();
         self.previews.clear();
         self.member = None;
         self.selection = None;
@@ -88,11 +135,11 @@ impl Timeline {
 
     pub fn new(ui: &mut Ui, root: Container, measure: Text) -> Result<Self, String> {
         let pane = root.child(ui, Absolute::default());
-        fill(ui, pane.0, 0x101725ff);
+        fill(ui, pane.0, 0x0e1925ff);
         let top = pane.child(ui, Stack::default());
         let bar = pane.child(ui, Stack::default());
         for panel in [top, bar] {
-            fill(ui, panel.0, 0x1c283cff);
+            fill(ui, panel.0, 0xffffffff);
         }
         let list = KeyedList::new(ui);
         ui.world.attach(pane.0, list.root.0).unwrap();
@@ -121,9 +168,11 @@ impl Timeline {
             list,
             field,
             items: vec![],
+            geometry: BTreeMap::new(),
             cards: BTreeMap::new(),
             top_root: top.0,
             bar_root: bar.0,
+            editable: false,
             top: view::thread_registry(view::TOP).screen(top),
             bar: view::thread_registry(view::BAR).screen(bar),
             title,
@@ -155,7 +204,6 @@ impl Timeline {
         place(ui, self.top_root, 0., 0., width, TOP);
         place(ui, self.bar_root, 0., height - BAR, width, BAR);
         place(ui, self.list.root.0, 0., TOP, width, size.height);
-        place(ui, self.field.root(), 24., height - 57., width - 128., 38.);
         if self.size != size {
             self.size = size;
             self.list.resize_window(size, ListAnchor::Leading);
@@ -164,16 +212,52 @@ impl Timeline {
     }
 
     fn reflow(&mut self) {
-        let width = (self.size.width - 40.).max(1.);
+        let available = (self.size.width - 54.).max(1.);
         let measure = &mut self.measure;
+        self.geometry.clear();
         self.list.replace(self.items.iter().map(|card| {
-            let h = card.shape(measure, width).0.paragraph.size.height.ceil();
+            let limit = available.min(408.);
+            let (shape, _) = card.shape(measure, limit);
+            let width = if card.tiles.is_empty() {
+                let header = measure
+                    .shaped(&card.author, 13., 1., limit)
+                    .content_widths()
+                    .1
+                    .min(180.)
+                    + measure
+                        .shaped(&card.detail, 11., 1., limit)
+                        .content_widths()
+                        .1
+                    + 20.;
+                let quote = measure
+                    .shaped(&card.reply, 13., 1., limit)
+                    .content_widths()
+                    .1;
+                (shape.content_widths().1 + 2.)
+                    .max(header)
+                    .max(quote)
+                    .ceil()
+                    .min(limit)
+            } else {
+                limit
+            };
+            let h = if width == limit {
+                shape.paragraph.size.height
+            } else {
+                card.shape(measure, width).0.paragraph.size.height
+            }
+            .ceil();
             let text_height = if card.body.is_empty() && !card.tiles.is_empty() {
                 0.
             } else {
                 h.max(20.)
             };
-            (card.key, card.body_top(width) + text_height + 14.)
+            let height = card.body_top(width)
+                + text_height
+                + 10.
+                + if card.tiles.is_empty() { 0. } else { 16. };
+            self.geometry.insert(card.key, Size { width, height });
+            (card.key, height)
         }));
         self.dirty = true;
     }
@@ -232,7 +316,7 @@ impl Timeline {
             let row = self.items.iter().find(|c| c.key == key).unwrap();
             let top = self.list.row_top(key).unwrap() as f32;
             for (i, tile) in row.tiles.iter().enumerate() {
-                let rect = row.tile_rect(i, self.size.width - 40.);
+                let rect = row.tile_rect(i, self.geometry[&key].width);
                 if top + rect.y < self.size.height && top + rect.y + rect.size.height > 0. {
                     ids.push(tile.id);
                 }
@@ -241,13 +325,20 @@ impl Timeline {
         ids
     }
 
+    pub fn fit_editor(&mut self, ui: &mut Ui) -> bool {
+        let input = self
+            .bar
+            .entity(view::COMPOSER_INPUT)
+            .filter(|_| self.editable);
+        fit_editor(ui, &mut self.field, input)
+    }
+
     pub fn redraw(&mut self, ui: &mut Ui, frame: &mut Frame, selected: bool) {
-        self.field.update(
+        prepare_editor(
             ui,
-            Size {
-                width: (self.size.width - 128.).max(1.),
-                height: 38.,
-            },
+            &mut self.field,
+            self.bar.entity(view::COMPOSER_WELL).unwrap(),
+            0,
         );
         self.top.update(ui, frame).unwrap();
         self.bar.update(ui, frame).unwrap();
@@ -264,32 +355,30 @@ impl Timeline {
             created.insert(key);
             row
         });
-        for (key, row) in self.list.rows() {
+        for (key, _) in self.list.rows() {
             let screen = cards.get_mut(&key).unwrap();
-            let color = if self.list.selected() == Some(key) && selected {
-                0x283e59ff
-            } else if key >= 1 << 63 {
-                0x153439ff
-            } else {
-                0x111b2bff
+            let item = self.items.iter().find(|c| c.key == key).unwrap();
+            let width = self.geometry[&key].width;
+            let focused = self.list.selected() == Some(key) && selected;
+            let color = match (item.mine, focused) {
+                (true, true) => 0xd3f5c2ff,
+                (true, false) => 0xe3ffceff,
+                (false, true) => 0xe8f5ffff,
+                (false, false) => 0xffffffff,
             };
-            fill(ui, row, color);
             if self.dirty || created.contains(&key) {
-                let item = self.items.iter().find(|c| c.key == key).unwrap();
-                let width = (self.size.width - 40.).max(1.);
                 let model = view::message(item, width, &self.previews);
                 screen.reconcile_with(ui, &self.template, &model).unwrap();
-                if let Some(body) = screen.entity(&["body"]) {
-                    let (shape, styles) =
-                        item.shape(&mut self.measure, (self.size.width - 40.).max(1.));
+                if let Some(body) = screen.part("body") {
+                    let (shape, styles) = item.shape(&mut self.measure, width);
                     item.decorate(ui, body, shape, styles, self.selection.as_ref());
                 }
                 for tile in &item.tiles {
                     let name = tile.id.to_string();
-                    let Some(entity) = screen.entity(&[&name, "pixels"]) else {
+                    let Some(entity) = screen.pixels(&name) else {
                         continue;
                     };
-                    fill(ui, screen.entity(&[&name]).unwrap(), 0x0c1421ff);
+                    fill(ui, screen.tile(&name).unwrap(), 0x0c1421ff);
                     if let Some(bitmap) = self.previews.images.get(&tile.id) {
                         ui.world
                             .set(entity, PaintStyle::BITMAP, bitmap.clone())
@@ -298,6 +387,16 @@ impl Timeline {
                         ui.world.clear(entity, PaintStyle::BITMAP).unwrap();
                     }
                 }
+            }
+            if let Some(bubble) = screen.entity(&["bubble"]) {
+                let height = self.geometry[&key].height;
+                ui.world
+                    .set(
+                        bubble,
+                        PaintStyle::LAYERS,
+                        view::rounded(width + 22., height - 8., 15., color),
+                    )
+                    .unwrap();
             }
             screen.update(ui, frame).unwrap();
         }
@@ -368,7 +467,7 @@ impl Inbox {
         } else if room.page_generation > 0 && room.messages.contains_key(&1) {
             "Start of conversation".into()
         } else {
-            "Load earlier messages".into()
+            chat.source()
         };
         let mut jump = if state.newer > 0 {
             format!("↓ {} new", state.newer)
@@ -388,58 +487,16 @@ impl Inbox {
         } else {
             "Reply"
         };
-        let mut hint = if !can_post {
-            if room.access == domain::Access::Invited {
-                "Invitation pending".into()
-            } else {
-                "Read-only channel".into()
-            }
-        } else if state.reply.is_some() {
-            workflow::quote(room, state.reply)
+        if state.reply.is_some() {
+            info = workflow::quote(room, state.reply);
         } else if let Some(send) = issue {
-            format!("{} · {}", send.status.label(), send.text)
+            info = format!("{} · {}", send.status.label(), send.text);
         } else if state.fail_next {
-            "Next send will fail".into()
+            info = "Next send will fail".into();
         } else if state.lose_receipt {
-            "Next delivery will need review".into()
-        } else if !state.draft.is_empty() {
-            "Draft · Enter to send".into()
-        } else if self.flow.focus == Focus::Composer {
-            "Enter to send · Shift + Enter for a new line".into()
-        } else {
-            "Write a message".into()
-        };
-        if self.flow.focus == Focus::History && state.reply.is_none() && issue.is_none() {
-            if self.timeline.copied_link {
-                hint = "Link copied".into();
-            } else if let Some(item) = self
-                .timeline
-                .items
-                .iter()
-                .find(|c| Some(c.key) == self.timeline.list.selected())
-            {
-                if item
-                    .actions
-                    .iter()
-                    .any(|(_, a)| matches!(a, rich::Action::Vote(_)))
-                {
-                    hint = "Vote · click an answer or press Alt + its number".into();
-                } else if item
-                    .actions
-                    .iter()
-                    .any(|(_, a)| matches!(a, rich::Action::Reveal))
-                {
-                    hint = "Click to toggle spoiler · Ctrl+C copies visible text".into();
-                } else if item
-                    .actions
-                    .iter()
-                    .any(|(_, a)| matches!(a, rich::Action::Link(_)))
-                {
-                    hint = "Click an underlined link to copy its address".into();
-                } else if can_post && state.draft.is_empty() {
-                    hint = "Ctrl+C copy · Ctrl+Shift+R toggle 👍".into();
-                }
-            }
+            info = "Next delivery will need review".into();
+        } else if self.timeline.copied_link {
+            info = "Link copied".into();
         }
         let mut submit = if can_post { "Send" } else { "" };
         let mut search = "Find";
@@ -455,14 +512,11 @@ impl Inbox {
             {
                 action = "Cancel";
                 submit = "Save";
-                hint = "Editing message".into();
-            }
-            if live.more.get(&target) == Some(&false) {
-                info = "Loaded history".into();
+                info = "Editing message".into();
             }
         }
         if let Some(fwd) = self.forward.as_ref().filter(|f| f.to == Some(target)) {
-            hint = format!(
+            info = format!(
                 "Ctrl+Shift+F to forward here · Esc cancels · {}",
                 rich::excerpt(fwd.message.body.summary(), 30)
             );
@@ -477,8 +531,18 @@ impl Inbox {
             jump = "Next ›".into();
             action = "Previous";
             submit = "Next";
-            hint = "Loaded history · Ctrl+L clears · Shift+Enter goes back".into();
         }
+        let hint = if !self.timeline.field.editor().text().is_empty() {
+            ""
+        } else if self.flow.search.is_some() {
+            "Search in chat…"
+        } else if can_post {
+            "Write a message…"
+        } else if room.access == domain::Access::Invited {
+            "Invitation pending"
+        } else {
+            "Read-only channel"
+        };
         let title = view::labels(
             "room",
             [
@@ -491,8 +555,17 @@ impl Inbox {
         let composer = view::labels(
             "bar",
             [
-                ("source", chat.source()),
-                ("hint", hint),
+                ("source", chat.account.badge.into()),
+                ("tint", chat.account.tint.into()),
+                (
+                    "emoji",
+                    if can_post && self.flow.search.is_none() {
+                        "Emoji".into()
+                    } else {
+                        String::new()
+                    },
+                ),
+                ("hint", hint.into()),
                 ("action", action.into()),
                 ("send", submit.into()),
             ],
@@ -504,17 +577,7 @@ impl Inbox {
         tl.bar
             .reconcile_with(&mut self.ui, &tl.composer, &composer)
             .unwrap();
-        let enabled = can_post || self.flow.search.is_some();
-        let w = tl.size.width;
-        let h = tl.size.height + TOP;
-        place(
-            &mut self.ui,
-            tl.field.root(),
-            if enabled { 24. } else { w },
-            h + 65.,
-            w - 128.,
-            38.,
-        );
+        tl.editable = can_post || self.flow.search.is_some();
     }
 
     pub fn remember(&mut self) {

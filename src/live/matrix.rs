@@ -3,6 +3,7 @@ mod login;
 
 use super::*;
 use domain::Body;
+
 use futures_util::StreamExt;
 use matrix_sdk::{
     Client, Room, RoomState, SessionChange,
@@ -147,6 +148,14 @@ struct Feed {
     more: bool,
     watcher: tokio::task::JoinHandle<()>,
 }
+fn avatar_key(uri: &str) -> u64 {
+    u64::from_le_bytes(
+        blake3::hash(uri.as_bytes()).as_bytes()[..8]
+            .try_into()
+            .unwrap(),
+    )
+}
+
 impl Drop for Feed {
     fn drop(&mut self) {
         self.watcher.abort();
@@ -255,6 +264,7 @@ impl State {
                 _ => String::new(),
             };
             list.push(Listing {
+                avatar: room.avatar_url().map(|uri| avatar_key(uri.as_str())),
                 local,
                 name,
                 preview,
@@ -528,6 +538,23 @@ impl State {
                 }
             }
             Request::Forward { .. } => return Err(UNAVAILABLE),
+            Request::Photo(photo) if matches!(photo.generation, PhotoTarget::Avatar { .. }) => {
+                if let Some(url) = room(photo.room)
+                    .ok()
+                    .and_then(|r| r.avatar_url())
+                    .filter(|url| avatar_key(url.as_str()) == photo.id)
+                {
+                    photo.matrix(
+                        sink.clone(),
+                        client.clone(),
+                        matrix_sdk::ruma::events::room::MediaSource::Plain(url),
+                        None,
+                    );
+                } else {
+                    sink.emit(Notice::Photo(photo.generation, Err(photo::MISSING)))
+                        .await?;
+                }
+            }
             Request::Photo(photo) => {
                 if let Ok(id) = self.events.get(photo.id)
                     && let Some(feed) = self.feeds.get(&photo.room)

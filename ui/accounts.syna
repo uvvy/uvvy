@@ -1,17 +1,32 @@
-absolute {
-    caption key="title" text="Accounts" style.font-size=23 style.color="#f2f6ff" absolute.left=24 absolute.top=12
-    caption key="close" text="‹ Inbox" style.color="#82e4ca" style.font-size=15 absolute.right=16 absolute.top=17 absolute.width=72 absolute.height=26
-    chip key="previous" text="‹" style.font-size=20 style.color="#c0d0e7" style.background="#2b405b" absolute.left=24 absolute.top=51 absolute.width=40 absolute.height=36
-    caption key="name" text=login.name style.font-size=19 style.color="#82e4ca" absolute.left=84 absolute.top=57 absolute.right=67 absolute.height=29
-    chip key="next" text="›" style.font-size=20 style.color="#c0d0e7" style.background="#2b405b" absolute.right=24 absolute.top=51 absolute.width=40 absolute.height=36
-    caption key="status" text=login.status style.color="#e3eaf7" style.font-size=14 absolute.left=24 absolute.top=102 absolute.right=24 absolute.height=73
-    caption key="value" text=login.value style.color="#f5f8ff" style.font-size=15 absolute.left=24 absolute.top=155 absolute.right=24 absolute.height=41
-    chip key="submit" text=login.submit style.color="#0e3036" style.background="#82e4ca" style.font-size=14 absolute.left=24 absolute.top=201 absolute.width=148 absolute.height=40
-    chip key="alternate" text=login.alternate style.color="#e4edff" style.background="#2b405b" style.font-size=14 absolute.left=184 absolute.top=201 absolute.width=152 absolute.height=40
-    chip key="third" text=login.third style.color="#e4edff" style.background="#2b405b" style.font-size=14 absolute.left=24 absolute.top=250 absolute.width=148 absolute.height=40
-    chip key="cancel" text=login.cancel style.color="#e4edff" style.background="#2b405b" style.font-size=14 absolute.left=184 absolute.top=250 absolute.width=152 absolute.height=40
-    caption key="help" text=login.help style.color="#b6c8e1" style.font-size=13 absolute.left=24 absolute.top=303 absolute.right=20 absolute.height=74
-    caption key="code" text="" style.font-size=12 absolute.left=24 absolute.top=140 absolute.width=180 absolute.height=180
-    caption key="scan" text=login.scan style.color="#b6c8e1" style.font-size=14 absolute.left=222 absolute.top=152 absolute.right=18 absolute.height=164
-    chip key="stop" text=login.stop style.color="#e4edff" style.background="#2b405b" style.font-size=14 absolute.left=24 absolute.top=332 absolute.width=148 absolute.height=36
+column align="stretch" left=18 right=18 top=14 bottom=14 gap=13 {
+    row key="titleBar" align="center" gap=12 {
+        caption key="title" text="Accounts" style.font-size=22 style.color="#142536" flex.weight=1
+        caption key="close" text="‹ Inbox" style.color="#2788c0" style.font-size=15 flex.shrink=0
+    }
+    grid key="accountLine" columns=[40, 1fr, 40] rows=[36] gap=12 {
+        chip key="previous" text="‹" style.font-size=20 style.color="#51758e" style.background="#e9f2f9"
+        row key="identity" align="center" grid.column=1 {
+            caption key="name" text=login.name style.font-size=18 style.color="#2284bd" flex.weight=1
+        }
+        chip key="next" text="›" style.font-size=20 style.color="#51758e" style.background="#e9f2f9" grid.column=2
+    }
+    caption key="status" text=login.status style.color="#1b374a" style.font-size=14 multiline=true
+    if login.scanning {
+        grid key="verification" columns=[180,1fr] rows=[180] gap=14 {
+            stack key="code" {}
+            caption key="scan" text=login.scan style.color="#5b7587" style.font-size=14 multiline=true grid.column=1
+        }
+        grid key="cancelSlot" columns=2 rows=[36] gap=12 {
+            chip key="stop" text=login.stop style.color="#25638c" style.background="#e9f2f9" style.font-size=14
+        }
+    } else {
+        caption key="value" text=login.value style.color="#132339" style.font-size=15 multiline=true
+        grid key="actions" columns=2 rows=[40,40] gap=10 {
+            chip key="submit" text=login.submit style.color="#ffffff" style.background="#419fd9" style.font-size=14
+            chip key="alternate" text=login.alternate style.color="#25638c" style.background="#e9f2f9" style.font-size=14 grid.column=1
+            chip key="third" text=login.third style.color="#25638c" style.background="#e9f2f9" style.font-size=14 grid.row=1
+            chip key="cancel" text=login.cancel style.color="#25638c" style.background="#e9f2f9" style.font-size=14 grid.column=1 grid.row=1
+        }
+        caption key="help" text=login.help style.color="#5b7587" style.font-size=13 multiline=true flex.weight=1
+    }
 }

@@ -4,7 +4,7 @@ fn frame(app: &mut Inbox) {
     app.draw(Duration::ZERO);
     let visible = app.list.rows().map(|(key, _)| key).collect::<Vec<_>>();
     assert_eq!(visible, app.cards.keys().copied().collect::<Vec<_>>());
-    assert!(app.cards.len() <= 10);
+    assert!(app.cards.len() <= ((app.size.height - HEADER) / ROW).ceil() as usize + 1);
 }
 
 #[test]
@@ -16,7 +16,7 @@ fn same_title_has_distinct_accounts_and_click_targets() {
     app.list.pointer([40., 150.], true);
     assert_eq!(app.list.pointer([40., 150.], false), Some(3));
     frame(&mut app);
-    let label = app.header.entity(&["source"]).unwrap();
+    let label = app.header.part("source").unwrap();
     assert_eq!(
         app.ui.world.resolve(label, Label::TEXT).unwrap().value,
         "Matrix · Community"
@@ -27,14 +27,14 @@ fn same_title_has_distinct_accounts_and_click_targets() {
 fn scrolling_retires_offscreen_views_and_rebinds_by_key() {
     let mut app = Inbox::new().unwrap();
     frame(&mut app);
-    let first = app.cards[&1].entity(&["name"]).unwrap();
+    let first = app.cards[&1].part("name").unwrap();
     app.list.apply(ListAction::Last);
     frame(&mut app);
     assert_eq!(app.list.selected(), Some(1000));
     assert!(!app.ui.world.contains(first));
     app.list.apply(ListAction::First);
     frame(&mut app);
-    assert_ne!(app.cards[&1].entity(&["name"]), Some(first));
+    assert_ne!(app.cards[&1].part("name"), Some(first));
     assert!(app.draw(Duration::ZERO).transaction.is_none());
 }
 
@@ -71,12 +71,12 @@ fn live_card_edit_survives_recycling_and_invalid_batch() {
     app.list.apply(ListAction::Next);
     app.list.apply(ListAction::Scroll(14.5));
     frame(&mut app);
-    let name = app.cards[&2].entity(&["name"]).unwrap();
+    let name = app.cards[&2].part("name").unwrap();
     let mut update = Snapshot::read(1, dev.paths());
-    update.files[1].1 = Ok(source.replace("#f2f4ff", "#ffae55").into());
+    update.files[1].1 = Ok(source.replace("#132339", "#ffae55").into());
     dev.apply_snapshot(&mut app, update);
     frame(&mut app);
-    assert_eq!(app.cards[&2].entity(&["name"]), Some(name));
+    assert_eq!(app.cards[&2].part("name"), Some(name));
     assert_eq!(app.list.selected(), Some(2));
     assert_eq!(app.list.offset(), 14.5);
     assert_eq!(
@@ -96,7 +96,7 @@ fn live_card_edit_survives_recycling_and_invalid_batch() {
     assert_eq!(app.heading, heading);
     app.list.apply(ListAction::Last);
     frame(&mut app);
-    let next = app.cards[&1000].entity(&["name"]).unwrap();
+    let next = app.cards[&1000].part("name").unwrap();
     assert_eq!(
         app.ui.world.resolve(next, TextStyle::COLOR).unwrap().value,
         0xffae55ff
@@ -121,7 +121,7 @@ fn closing_a_delivery_gap_refreshes_every_affected_card_once() {
     app.receive(b);
     frame(&mut app);
     for (key, preview, unread) in [(1, "New message 1", 4), (4, "New message 2", 2)] {
-        let entity = app.cards[&key].entity(&["preview"]).unwrap();
+        let entity = app.cards[&key].part("preview").unwrap();
         assert_eq!(
             app.ui.world.resolve(entity, Label::TEXT).unwrap().value,
             preview
@@ -137,7 +137,7 @@ fn selected_account_can_disconnect_and_leave_during_search() {
     app.list.apply(ListAction::Select(2));
     app.simulate(NamedKey::F2);
     frame(&mut app);
-    let label = app.header.entity(&["source"]).unwrap();
+    let label = app.header.part("source").unwrap();
     assert_eq!(
         app.ui.world.resolve(label, Label::TEXT).unwrap().value,
         "Matrix · Work · Offline"
@@ -208,7 +208,7 @@ fn desktop_inbox_and_message_share_color_fonts() {
     let title = "Клуб 🦀 👩‍💻";
     app.chats.get_mut(&1).unwrap().name = title.into();
     frame(&mut app);
-    let name = app.cards[&1].entity(&["name"]).unwrap();
+    let name = app.cards[&1].part("name").unwrap();
     let p = app
         .ui
         .layout
@@ -238,7 +238,7 @@ fn desktop_inbox_and_message_share_color_fonts() {
     app.timeline.list.apply(ListAction::Last);
     app.timeline.field.set_text(&mut app.ui, title);
     frame(&mut app);
-    let body = app.timeline.cards[&9999].entity(&["body"]).unwrap();
+    let body = app.timeline.cards[&9999].part("body").unwrap();
     let p = app
         .ui
         .layout
@@ -255,4 +255,29 @@ fn desktop_inbox_and_message_share_color_fonts() {
             .any(|run| run.font != 0)
     );
     assert_eq!(app.timeline.field.editor().text(), title);
+}
+
+#[test]
+fn narrow_inbox_reserves_time_and_unread_badge_for_long_chats() {
+    let mut app = Inbox::new().unwrap();
+    let chat = app.chats.get_mut(&1).unwrap();
+    chat.name = "Long chat name ".repeat(10);
+    chat.unread = 321;
+    chat.preview = "Long preview ".repeat(30);
+    app.open(1);
+    app.resize(Size {
+        width: 760.,
+        height: 500.,
+    });
+    frame(&mut app);
+    let card = &app.cards[&1];
+    let bounds = |part| app.ui.accessible_bounds(card.part(part).unwrap()).unwrap();
+    let name = bounds("name");
+    let time = bounds("time");
+    let preview = bounds("preview");
+    let count = bounds("unread");
+    assert!(name.size.width > 0. && name.x + name.size.width < time.x);
+    assert!(preview.size.width > 0. && preview.x + preview.size.width < count.x);
+    assert!(count.size.width >= 30. && count.x + count.size.width < app.left_width());
+    assert_eq!(card.control(&app.ui, "unread").unwrap().1, "99+");
 }

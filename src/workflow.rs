@@ -125,7 +125,7 @@ impl Reading {
                     self.revealed.get(&message.id) == Some(&message.revision),
                     &message.reactions,
                 );
-                let name = if mine.is_some() {
+                let name = if mine.is_some() || message.own {
                     "You"
                 } else if message.sender.is_empty() {
                     "Update"
@@ -160,6 +160,7 @@ impl Reading {
                 let key = mine.map_or(message.id, |s| s.key);
                 Card {
                     key,
+                    mine: mine.is_some() || message.own,
                     tiles: if message.is_photo() {
                         vec![crate::inline::Tile {
                             id: message.id,
@@ -200,6 +201,7 @@ impl Reading {
                 continue;
             }
             cards.push(Card {
+                mine: true,
                 key: send.key,
                 body: send.text.clone(),
                 spans: vec![],
@@ -224,6 +226,7 @@ pub fn quote(room: &Room, parent: Option<u64>) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
+    pub mine: bool,
     pub key: u64,
     pub author: String,
     pub detail: String,

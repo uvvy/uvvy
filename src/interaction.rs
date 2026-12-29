@@ -48,7 +48,9 @@ impl Inbox {
             self.query.clear();
             self.filter();
         }
-        self.flow.folders[self.flow.folder] = Position::capture(&self.list);
+        if self.shortcuts.active.take().is_none() {
+            self.flow.folders[self.flow.folder] = Position::capture(&self.list);
+        }
         self.flow.folder = index;
         self.rebuild(false);
         self.list.apply(ListAction::First);
@@ -131,25 +133,43 @@ impl Inbox {
 
     fn controls(&self) -> Vec<(Entity, &'static str, &'static str)> {
         let mut controls = vec![];
-        let mut add = |screen: &Screen<()>, key: &'static str, label: &'static str| {
-            if let Some(id) = screen.entity(&[key]) {
-                controls.push((id, key, label));
-            }
-        };
         if self.left_visible() {
-            if self.connected_mode() {
-                add(&self.header, "inbox", "Manage accounts");
-            }
             for (key, label) in [
+                (
+                    "inbox",
+                    if self.connected_mode() {
+                        "Manage accounts"
+                    } else {
+                        "Open collections"
+                    },
+                ),
                 ("all", "All chats"),
                 ("unread", "Unread chats"),
                 ("drafts", "Drafts"),
+                ("folders", "Folders"),
+                ("saved", "Saved filters"),
+            ] {
+                if let Some(id) = self.rail.entity(&[key]) {
+                    controls.push((id, key, label));
+                }
+            }
+            for (id, _) in self.shortcuts.buttons(&self.rail) {
+                controls.push((id, "native", "Chat folder"));
+            }
+            for (key, label) in [
                 ("filter", "Filter chats"),
                 ("discover", "Search all collections"),
             ] {
-                add(&self.header, key, label);
+                if let Some((id, _)) = self.header.control(&self.ui, key) {
+                    controls.push((id, key, label));
+                }
             }
         }
+        let mut add = |screen: &Screen<()>, key: &'static str, label: &'static str| {
+            if let Some((id, _)) = screen.control(&self.ui, key) {
+                controls.push((id, key, label));
+            }
+        };
         if self.flow.active.is_some() {
             let search = self.flow.search.is_some();
             add(&self.timeline.top, "back", "Back to chats");
@@ -174,6 +194,7 @@ impl Inbox {
             );
             if self.writable() || search || self.connected_mode() {
                 add(&self.timeline.bar, "action", "Reply");
+                add(&self.timeline.bar, "emoji", "Choose emoji");
                 add(
                     &self.timeline.bar,
                     "send",
@@ -184,14 +205,31 @@ impl Inbox {
         controls
     }
 
-    fn click(&mut self, key: &str) {
+    fn click(&mut self, id: Entity, key: &str) {
         match key {
-            #[cfg(feature = "live")]
+            "native" => {
+                let Some(folder) = self
+                    .shortcuts
+                    .buttons(&self.rail)
+                    .find_map(|(entity, key)| (entity == id).then(|| key.clone()))
+                else {
+                    return;
+                };
+                self.folder(0);
+                self.shortcuts.active = Some(folder);
+                self.rebuild(false);
+                self.list.apply(ListAction::First);
+            }
             "inbox" => {
+                #[cfg(feature = "live")]
                 if let Some(live) = &mut self.live {
                     live.open = true;
+                    return;
                 }
+                self.show_search(search::Scope::All);
             }
+            "folders" => self.show_search(search::Scope::Folders),
+            "saved" => self.show_search(search::Scope::Saved),
             "discover" => self.show_search(search::Scope::All),
             "all" => self.folder(0),
             "unread" => self.folder(1),
@@ -205,6 +243,7 @@ impl Inbox {
             "search" => self.find(),
             "jump" if self.flow.search.is_some() => self.find_next(false),
             "jump" => self.latest(),
+            "emoji" => self.show_search(search::Scope::Emoji),
             "send" => self.submit(),
             "action" => self.action(),
             _ => {}
@@ -237,7 +276,7 @@ impl Inbox {
         }
         if let Some((id, key)) = hit {
             if !down && self.pressed.take() == Some(id) {
-                self.click(key);
+                self.click(id, key);
             }
             return;
         }
@@ -245,11 +284,14 @@ impl Inbox {
             return;
         }
         if self.left_visible() && p[0] < self.left_width() {
+            if p[0] < RAIL {
+                return;
+            }
             if down {
                 self.done();
                 self.focus(Focus::Inbox);
             }
-            if let Some(row) = self.list.pointer([p[0], p[1] - HEADER], down) {
+            if let Some(row) = self.list.pointer([p[0] - RAIL, p[1] - HEADER], down) {
                 self.open(row);
             }
         } else if self.flow.active.is_some() {
@@ -586,6 +628,8 @@ impl Inbox {
                 let action = ListAction::Scroll(-f64::from(amount));
                 if self.left_visible() && self.cursor[0] < self.left_width() {
                     self.list.apply(action);
+                } else if self.flow.active.is_none() {
+                    return;
                 } else if self.cursor[1] > self.size.height - timeline::BAR {
                     self.timeline.field.scroll(-amount);
                 } else {
@@ -668,15 +712,26 @@ impl Inbox {
         }
         for (entity, key, label) in self.controls() {
             let name = self
-                .ui
-                .world
-                .resolve(entity, Label::TEXT)
-                .map(|p| p.value)
+                .timeline
+                .bar
+                .control(&self.ui, key)
+                .map(|(_, text)| text)
                 .unwrap_or_default();
-            if name.is_empty() && matches!(key, "action" | "info") {
-                continue;
-            }
-            let title = if key == "send" && self.flow.search.is_none() {
+            let title = if key == "native" {
+                self.shortcuts
+                    .buttons(&self.rail)
+                    .find_map(|(id, folder)| {
+                        (id == entity).then(|| {
+                            format!(
+                                "{} · {} {}",
+                                folder.name,
+                                folder.session.account.adapter,
+                                folder.session.account.local
+                            )
+                        })
+                    })
+                    .unwrap_or_else(|| label.to_owned())
+            } else if key == "send" && self.flow.search.is_none() {
                 format!(
                     "Send from {}",
                     self.chats[&self.accounts.rows[&self.flow.active.unwrap()]].source()
@@ -709,7 +764,7 @@ impl Inbox {
                 .into_iter()
                 .find(|(id, _, _)| *id == request.owner)
         {
-            self.click(key);
+            self.click(request.owner, key);
             return;
         }
         if request.owner == self.list.root.0 && self.left_visible() {

@@ -10,6 +10,8 @@ fn main() {
     for name in [
         "chat-card",
         "header",
+        "folders",
+        "empty",
         "conversation",
         "composer",
         "message",

@@ -1,11 +1,20 @@
-absolute {
-    chip key="scope" text=find.scope style.color="#85e5ce" style.background="#1c4449" style.font-size=14 absolute.left=14 absolute.top=13 absolute.width=130 absolute.height=32
-    chip key="sources" text=find.sources style.color="#d4e4fa" style.background="#2b405b" style.font-size=14 absolute.left=151 absolute.top=13 absolute.width=97 absolute.height=32
-    chip key="close" text=find.close style.color="#bbcae0" style.background="#29384e" style.font-size=14 absolute.right=14 absolute.top=13 absolute.width=70 absolute.height=32
-    chip key="clear" text="Clear" style.color="#85e5ce" style.background="#203247" style.font-size=14 absolute.right=14 absolute.top=54 absolute.width=70 absolute.height=38
-    caption key="status" text=find.status style.color="#bdcde4" style.font-size=13 absolute.left=16 absolute.right=14 absolute.top=100 absolute.height=38
-    chip key="save" text=find.save style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=14 absolute.top=140 absolute.width=77 absolute.height=30
-    chip key="label" text=find.label style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=98 absolute.top=140 absolute.width=72 absolute.height=30
-    chip key="manage" text=find.manage style.color="#cbdcf1" style.background="#29384e" style.font-size=13 absolute.left=177 absolute.top=140 absolute.width=83 absolute.height=30
-    chip key="more" text=find.more style.color="#0e3036" style.background="#82e4ca" style.font-size=13 absolute.right=14 absolute.top=140 absolute.width=72 absolute.height=30
+column left=14 right=14 top=13 bottom=11 align="stretch" gap=9 {
+    grid key="navigation" columns=[1fr, 88, 70] rows=[32] gap=7 {
+        chip key="scope" text=find.scope style.color="#2284bd" style.background="#dcf1fd" style.font-size=14
+        chip key="sources" text=find.sources style.color="#3277a3" style.background="#eaf3fa" style.font-size=14 grid.column=1
+        chip key="close" text=find.close style.color="#48728e" style.background="#eef3f6" style.font-size=14 grid.column=2
+    }
+    grid key="query" columns=[1fr, 70] rows=[38] gap=7 {
+        column key="well" align="stretch" left=10 right=10 top=8 bottom=8 {
+            stack key="input" flex.weight=1 {}
+        }
+        chip key="clear" text="Clear" style.color="#2284bd" style.background="#eff5f8" style.font-size=14 grid.column=1
+    }
+    caption key="status" text=find.status style.color="#687e8b" style.font-size=13 multiline=true flex.weight=1
+    grid key="actions" columns=4 rows=[30] gap=7 {
+        chip key="save" text=find.save style.color="#447593" style.background="#eef3f6" style.font-size=13
+        chip key="label" text=find.label style.color="#447593" style.background="#eef3f6" style.font-size=13 grid.column=1
+        chip key="manage" text=find.manage style.color="#447593" style.background="#eef3f6" style.font-size=13 grid.column=2
+        chip key="more" text=find.more style.color="#ffffff" style.background="#419fd9" style.font-size=13 grid.column=3
+    }
 }

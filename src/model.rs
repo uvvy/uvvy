@@ -15,15 +15,21 @@ pub struct Chat {
     pub key: u64,
     pub account: Identity,
     pub name: String,
-    pub initials: &'static str,
+    pub initials: String,
     pub color: &'static str,
     pub preview: String,
     pub draft: String,
-    pub time: &'static str,
+    pub tag: String,
+    pub time: String,
     pub unread: u32,
 }
 
 impl Chat {
+    pub fn height(&self) -> f32 {
+        crate::ROW
+            + if self.tag.is_empty() { 0. } else { 10. }
+            + if self.draft.is_empty() { 0. } else { 22. }
+    }
     pub fn source(&self) -> String {
         let label = self.account.label;
         if self.offline {

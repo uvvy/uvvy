@@ -122,6 +122,12 @@ impl Chat {
                 Access::ReadOnly
             },
             unread: d.unread_count.max(i32::from(d.unread_mark)).max(0) as u32,
+            avatar: match dialog.peer() {
+                Peer::User(u) => u.photo().map(|p| p.photo_id as u64),
+                Peer::Channel(c) => c.photo().map(|p| p.photo_id as u64),
+                Peer::Group(g) => g.photo().map(|p| p.photo_id as u64),
+                Peer::Community(c) => c.photo().map(|p| p.photo_id as u64),
+            },
             rank: if d.pinned {
                 i64::MAX - index as i64
             } else {
@@ -852,6 +858,7 @@ mod tests {
                 access: Access::ReadOnly,
                 unread: 2,
                 rank: 5,
+                avatar: None,
                 folders: vec!["News".into()],
                 meta: search::Metadata::default(),
             },

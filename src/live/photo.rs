@@ -11,12 +11,13 @@ use matrix_sdk::ruma::events::room::MediaSource;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PhotoTarget {
     Viewer(u64),
+    Avatar { room: u64, serial: u64 },
     Inline { id: u64, serial: u64 },
 }
 
 impl PhotoTarget {
     fn inline(self) -> bool {
-        matches!(self, Self::Inline { .. })
+        !matches!(self, Self::Viewer(_))
     }
 
     async fn deliver(
@@ -39,7 +40,9 @@ impl PhotoTarget {
     async fn decode(self, data: Vec<u8>) -> Result<Bitmap> {
         tokio::task::spawn_blocking(move || {
             let bitmap = decode(data)?;
-            Ok(if self.inline() {
+            Ok(if matches!(self, Self::Avatar { .. }) {
+                avatars::circular(&bitmap)
+            } else if self.inline() {
                 crate::inline::thumbnail(&bitmap)
             } else {
                 bitmap
@@ -190,6 +193,30 @@ impl Photo {
             ..
         } = self;
         let load = async {
+            if matches!(generation, PhotoTarget::Avatar { .. }) {
+                use grammers_client::{
+                    media::ChatPhoto,
+                    tl::{enums::InputFileLocation, types::InputPeerPhotoFileLocation},
+                };
+                let picture = ChatPhoto {
+                    raw: InputFileLocation::InputPeerPhotoFileLocation(
+                        InputPeerPhotoFileLocation {
+                            peer: peer.into(),
+                            photo_id: id as i64,
+                            big: false,
+                        },
+                    ),
+                };
+                let mut chunks = client.iter_download(&picture);
+                let mut data = Vec::new();
+                while let Some(bytes) = chunks.next().await.map_err(|_| MISSING)? {
+                    if bytes.len() > MAX_BYTES - data.len() {
+                        return Err(LARGE);
+                    }
+                    data.extend_from_slice(&bytes);
+                }
+                return generation.decode(data).await;
+            }
             let item = client
                 .get_messages_by_id(peer, &[id as i32])
                 .await
@@ -252,6 +279,13 @@ impl Photo {
             let load = async {
                 let media = client.media();
                 let (source, format) = match (generation.inline(), thumbnail) {
+                    _ if matches!(generation, PhotoTarget::Avatar { .. }) => (
+                        source,
+                        MediaFormat::Thumbnail(matrix_sdk::media::MediaThumbnailSettings::new(
+                            96u32.into(),
+                            96u32.into(),
+                        )),
+                    ),
                     (true, Some(thumb)) => (thumb, MediaFormat::File),
                     (true, None) if matches!(source, MediaSource::Plain(_)) => (
                         source,
