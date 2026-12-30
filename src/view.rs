@@ -129,7 +129,7 @@ impl<const DISC: bool> Instance for Ink<DISC> {
     }
 }
 
-struct Symbol(Entity, Option<(String, u32)>);
+pub(crate) struct Symbol(Entity, Option<(String, u32)>);
 
 impl ComponentContract for Symbol {
     fn describe() -> Descriptor {
@@ -433,9 +433,38 @@ pub fn validate(doc: &Document, is_card: bool) -> Result<(), String> {
 
     let registry = registry(is_card);
     let samples = if is_card {
-        let mut chats = crate::fixtures::sample_chats().take(3).collect::<Vec<_>>();
-        chats[0].draft = "A draft".into();
-        vec![card(&chats[0], true), card(&chats[2], false)]
+        let mut sample = Chat {
+            target: crate::domain::Conversation {
+                session: crate::domain::Session {
+                    account: crate::domain::AccountId {
+                        adapter: "sample",
+                        local: 0,
+                    },
+                    generation: 0,
+                },
+                local: 0,
+            },
+            key: 1,
+            offline: false,
+            account: crate::model::Identity {
+                label: "Account",
+                badge: "A",
+                tint: "#2870cf",
+            },
+            name: "Chat".into(),
+            initials: "C".into(),
+            color: "#2870cf",
+            preview: "Message".into(),
+            tag: "Group".into(),
+            draft: "Draft".into(),
+            time: "10:00".into(),
+            unread: 1,
+        };
+        let selected = card(&sample, true);
+        sample.draft.clear();
+        sample.tag.clear();
+        sample.unread = 0;
+        vec![selected, card(&sample, false)]
     } else {
         vec![header("", "", 0, [0, 0])]
     };
@@ -491,12 +520,32 @@ pub fn thread_registry(path: &str) -> Arc<Registry<()>> {
                 ("body", Text),
                 ("detail", Text),
                 ("mine", Bool),
+                ("color", Text),
+                ("quotedAuthor", Text),
+                ("thumbnail", Bool),
+                ("footer", Bool),
+                ("footerHeight", Number),
+                ("timeWidth", Number),
                 ("quote", Text),
                 ("quoted", Bool),
                 ("width", Number),
                 ("media", Bool),
                 ("plain", Bool),
                 ("mediaHeight", Number),
+            ],
+        );
+        r.collection(
+            "message.reactions",
+            &[
+                ("id", Type::Id),
+                ("emoji", Text),
+                ("count", Text),
+                ("chosen", Bool),
+                ("width", Number),
+                ("number", Bool),
+                ("face", Bool),
+                ("second", Bool),
+                ("third", Bool),
             ],
         );
         r.collection(
@@ -524,7 +573,34 @@ pub fn labels<const N: usize>(group: &str, values: [(&str, String); N]) -> Model
     }
 }
 
-pub fn message(c: &crate::workflow::Card, width: f32, previews: &crate::inline::Previews) -> Model {
+// Single-line labels clip at their slot. Keep grapheme clusters intact and
+// reserve the real width of the ellipsis when the parent is longer.
+fn ellipsize(measure: &mut syna::text::Text, text: &str, width: f32) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut fits = |s: &str| measure.shaped(s, 13., 1., width).content_widths().1 <= width;
+    if fits(text) {
+        return text.into();
+    }
+    let mut lo = 0;
+    let mut hi = text.graphemes(true).count();
+    while hi > lo + 1 {
+        let mid = (lo + hi) / 2;
+        if fits(&crate::rich::excerpt(text, mid)) {
+            lo = mid
+        } else {
+            hi = mid
+        }
+    }
+    crate::rich::excerpt(text, lo)
+}
+
+pub fn message(
+    c: &crate::workflow::Card,
+    width: f32,
+    previews: &crate::inline::Previews,
+    faces: &std::collections::BTreeMap<u64, syna::core::Bitmap>,
+    measure: Option<&mut syna::text::Text>,
+) -> Model {
     let tiles = c
         .tiles
         .iter()
@@ -558,29 +634,75 @@ pub fn message(c: &crate::workflow::Card, width: f32, previews: &crate::inline::
             .into()
         })
         .collect();
-    let detail = if c.tiles.len() > 1 {
-        format!("Album · {}  {}", c.tiles.len(), c.detail)
-    } else {
-        c.detail.clone()
-    };
+    let detail = c.status();
+    let quote = c.reply.as_ref();
+    let mut excerpt = quote.map(|q| q.excerpt.clone()).unwrap_or_default();
+    if let (Some(q), Some(measure)) = (quote, measure) {
+        let max_width = (width - if q.thumbnail { 52. } else { 15. }).max(1.);
+        excerpt = ellipsize(measure, &excerpt, max_width);
+    }
+    let reactions = c
+        .reactions
+        .iter()
+        .enumerate()
+        .map(|(i, (_, r))| {
+            let peers = r.participants();
+            let face = !peers.is_empty() && peers.iter().all(|id| faces.contains_key(id));
+            [
+                ("id".into(), Expr::Id(i as u64)),
+                ("width".into(), Expr::Number(r.width())),
+                (
+                    "emoji".into(),
+                    Expr::Text(crate::rich::excerpt(&r.emoji, 2)),
+                ),
+                ("count".into(), Expr::Text(r.count.to_string())),
+                ("number".into(), Expr::Bool(!face)),
+                ("face".into(), Expr::Bool(face)),
+                ("second".into(), Expr::Bool(peers.len() > 1)),
+                ("third".into(), Expr::Bool(peers.len() > 2)),
+                ("chosen".into(), Expr::Bool(r.mine)),
+            ]
+            .into()
+        })
+        .collect();
+    let footer = c.footer_height(width);
     Model {
         values: [
             ("message.author".into(), Expr::Text(c.author.clone())),
             ("message.body".into(), Expr::Text(c.body.clone())),
             ("message.width".into(), Expr::Number(width + 22.)),
-            ("message.plain".into(), Expr::Bool(c.tiles.is_empty())),
+            ("message.plain".into(), Expr::Bool(footer == 0.)),
+            ("message.footer".into(), Expr::Bool(footer > 0.)),
+            ("message.footerHeight".into(), Expr::Number(footer)),
+            (
+                "message.timeWidth".into(),
+                Expr::Number(c.time_width(width)),
+            ),
+            ("message.color".into(), Expr::Text(c.author_color().into())),
             ("message.media".into(), Expr::Bool(!c.tiles.is_empty())),
             ("message.detail".into(), Expr::Text(detail)),
             ("message.mine".into(), Expr::Bool(c.mine)),
-            ("message.quoted".into(), Expr::Bool(!c.reply.is_empty())),
-            ("message.quote".into(), Expr::Text(c.reply.clone())),
+            ("message.quoted".into(), Expr::Bool(quote.is_some())),
+            ("message.quote".into(), Expr::Text(excerpt)),
+            (
+                "message.quotedAuthor".into(),
+                Expr::Text(quote.map(|q| q.author.clone()).unwrap_or_default()),
+            ),
+            (
+                "message.thumbnail".into(),
+                Expr::Bool(quote.is_some_and(|q| q.thumbnail)),
+            ),
             (
                 "message.mediaHeight".into(),
                 Expr::Number(c.media_height(width)),
             ),
         ]
         .into(),
-        collections: [("message.tiles".into(), tiles)].into(),
+        collections: [
+            ("message.tiles".into(), tiles),
+            ("message.reactions".into(), reactions),
+        ]
+        .into(),
     }
 }
 
@@ -620,6 +742,7 @@ pub fn validate_thread(doc: &Document, path: &str) -> Result<(), String> {
                 .map(|media| {
                     message(
                         &crate::workflow::Card {
+                            protected: false,
                             mine: true,
                             key: 1,
                             body: "Test".into(),
@@ -627,7 +750,13 @@ pub fn validate_thread(doc: &Document, path: &str) -> Result<(), String> {
                             actions: vec![],
                             author: "You".into(),
                             detail: "".into(),
-                            reply: if media { "".into() } else { "Quote".into() },
+                            reply: (!media).then(|| crate::workflow::ReplyPreview {
+                                id: 1,
+                                author: "Sam".into(),
+                                excerpt: "Quote".into(),
+                                thumbnail: false,
+                            }),
+                            reactions: vec![],
                             tiles: if media {
                                 vec![crate::inline::Tile {
                                     key: 1,
@@ -642,6 +771,8 @@ pub fn validate_thread(doc: &Document, path: &str) -> Result<(), String> {
                         },
                         320.,
                         &Default::default(),
+                        &Default::default(),
+                        None,
                     )
                 })
                 .into(),

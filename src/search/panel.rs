@@ -266,7 +266,6 @@ impl Finder {
             }
             Mode::Save => return "Name this local filter · Reuse a name to replace it".into(),
             Mode::Manage => return "Native folders · Choose an action".into(),
-            #[cfg(feature = "live")]
             Mode::Create(..) | Mode::Rename(..) => {
                 return "Telegram folder name · Apply changes on this account".into();
             }

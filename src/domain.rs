@@ -1,6 +1,8 @@
 //! The adapter boundary. Native identifiers are scoped to a session, and
 //! message identifiers to a conversation. No SDK or widget types cross it.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+#[cfg(any(test, feature = "fake"))]
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct AccountId {
@@ -23,7 +25,9 @@ pub struct Conversation {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Connection {
+    #[cfg(any(test, feature = "fake"))]
     Code,
+    #[cfg(any(test, feature = "fake"))]
     Browser,
     Online,
     Offline,
@@ -66,6 +70,8 @@ impl Body {
 pub struct Message {
     pub sender: String,
     #[serde(default)]
+    pub protected: bool,
+    #[serde(default)]
     pub timestamp: i64,
     #[serde(default)]
     pub media: String,
@@ -85,6 +91,8 @@ pub struct Message {
     pub id: u64,
     pub revision: u64,
     pub reply_to: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote_text: Option<String>,
     pub thread_root: Option<u64>,
     pub body: Body,
 }
@@ -98,6 +106,7 @@ impl Message {
         Self {
             id,
             sender: String::new(),
+            protected: false,
             timestamp: 0,
             media: String::new(),
             native: String::new(),
@@ -110,6 +119,7 @@ impl Message {
             revision: 1,
             body: Body::Text(text.into()),
             reply_to: None,
+            quote_text: None,
             thread_root: None,
         }
     }
@@ -134,6 +144,7 @@ impl Room {
             Box::new(self.order.iter().filter_map(|key| self.messages.get(key)))
         }
     }
+    #[cfg(any(test, feature = "fake"))]
     pub fn merge(&mut self, message: Message) {
         if let Some(old) = self.messages.get(&message.id)
             && (old.body == Body::Redacted || old.revision >= message.revision)
@@ -150,6 +161,7 @@ impl Room {
     }
 }
 
+#[cfg(any(test, feature = "fake"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Change {
     Connection(Connection),
@@ -165,6 +177,7 @@ pub enum Change {
 }
 
 // Sequence numbers describe adapter emission order, independent of delivery.
+#[cfg(any(test, feature = "fake"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Packet {
     pub target: Conversation,
@@ -172,6 +185,7 @@ pub struct Packet {
     pub change: Change,
 }
 
+#[cfg(any(test, feature = "fake"))]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Reply {
     pub target: Conversation,
@@ -179,6 +193,7 @@ pub struct Reply {
     pub text: String,
 }
 
+#[cfg(any(test, feature = "fake"))]
 #[derive(Debug, PartialEq, Eq)]
 pub enum Refusal {
     Expired,
@@ -187,6 +202,7 @@ pub enum Refusal {
     MissingParent,
 }
 
+#[cfg(any(test, feature = "fake"))]
 pub trait Adapter {
     fn session(&self) -> Session;
     fn challenge(&self) -> Connection;
@@ -199,6 +215,7 @@ pub struct Account {
     pub rooms: BTreeMap<u64, Room>,
 }
 
+#[cfg(any(test, feature = "fake"))]
 impl Account {
     pub fn apply(&mut self, local: u64, change: Change) {
         match change {
@@ -242,7 +259,9 @@ impl Account {
 #[derive(Debug, Default)]
 pub struct Stream {
     pub account: Account,
+    #[cfg(any(test, feature = "fake"))]
     pub applied: u64,
+    #[cfg(any(test, feature = "fake"))]
     pending: BTreeMap<u64, Packet>,
 }
 
@@ -258,6 +277,7 @@ impl Store {
     }
 
     // One delivery may close a gap and release changes to several rooms.
+    #[cfg(any(test, feature = "fake"))]
     pub fn receive(&mut self, packet: Packet) -> BTreeSet<u64> {
         let mut changed = BTreeSet::new();
         let Some(stream) = self.streams.get_mut(&packet.target.session) else {
@@ -288,6 +308,7 @@ impl Store {
     }
 
     // Recheck at dispatch. A permission change may have overtaken the composer.
+    #[cfg(any(test, feature = "fake"))]
     pub fn dispatch(&self, adapter: &mut dyn Adapter, reply: Reply) -> Result<Packet, Refusal> {
         let target = reply.target;
         if target.session != adapter.session() {
@@ -316,5 +337,22 @@ impl Store {
             .account
             .rooms
             .get_mut(&target.local)
+    }
+}
+
+#[derive(Default)]
+pub struct Accounts {
+    pub store: Store,
+    #[cfg(any(test, feature = "fake"))]
+    pub sources: BTreeMap<Session, Box<dyn crate::fixtures::Feed>>,
+    pub rows: BTreeMap<Conversation, u64>,
+}
+
+impl Accounts {
+    pub fn remove(&mut self, session: Session) {
+        self.store.streams.remove(&session);
+        #[cfg(any(test, feature = "fake"))]
+        self.sources.remove(&session);
+        self.rows.retain(|target, _| target.session != session);
     }
 }

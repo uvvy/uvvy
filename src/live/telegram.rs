@@ -457,12 +457,20 @@ impl State {
                     .map_err(failure)?;
                 self.remove(sink, room, &[id as i32]).await?;
             }
-            Request::React { room, id, remove } => {
-                let reaction = if remove {
-                    InputReactions::remove()
-                } else {
-                    InputReactions::emoticon("👍")
-                };
+            Request::React {
+                room,
+                id,
+                remove,
+                emoji,
+            } => {
+                // Telegram replaces the entire set. Preserve other chosen
+                // emoji when undoing one reaction or adding another.
+                let current = self
+                    .history
+                    .get(&room)
+                    .and_then(|h| h.messages.get(&id))
+                    .ok_or("Message no longer available")?;
+                let reaction = cards::reactions(current, emoji, remove);
                 self.client
                     .send_reactions(self.peer(room)?, id as i32, reaction)
                     .await

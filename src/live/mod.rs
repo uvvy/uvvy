@@ -20,6 +20,12 @@ use zeroize::Zeroizing;
 pub type Result<T> = std::result::Result<T, &'static str>;
 type Secret = Zeroizing<String>;
 
+pub fn data_dir() -> Result<PathBuf> {
+    dirs::data_local_dir()
+        .map(|dir| dir.join("uvvy"))
+        .ok_or("Missing application data directory")
+}
+
 pub enum Request {
     Forward {
         from: u64,
@@ -45,6 +51,7 @@ pub enum Request {
         answers: Vec<String>,
     },
     React {
+        emoji: String,
         room: u64,
         id: u64,
         remove: bool,
@@ -449,3 +456,37 @@ impl Live {
 
 #[cfg(test)]
 mod tests;
+
+/// Build only links with an unambiguous native destination. Never turn a
+/// user dialog into a public Telegram post link.
+pub(crate) fn message_link(
+    session: domain::Session,
+    meta: &search::Metadata,
+    message: &Message,
+) -> Option<String> {
+    match session.account.adapter {
+        "telegram"
+            if meta
+                .flags
+                .split_whitespace()
+                .any(|f| matches!(f, "channel" | "group")) =>
+        {
+            let username = meta.handle.split_whitespace().next()?.strip_prefix('@')?;
+            if !username
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            {
+                return None;
+            }
+            let id = message.native.parse::<u64>().ok()?;
+            Some(format!("https://t.me/{username}/{id}"))
+        }
+        "matrix" => {
+            use matrix_sdk::ruma::{EventId, RoomId};
+            let room = RoomId::parse(&meta.native).ok()?;
+            let event = EventId::parse(&message.native).ok()?;
+            Some(room.matrix_to_event_uri(event).to_string())
+        }
+        _ => None,
+    }
+}

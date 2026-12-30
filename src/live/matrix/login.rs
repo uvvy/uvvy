@@ -44,17 +44,8 @@ fn https(input: &str) -> Result<Url> {
 }
 
 fn browser(target: &str) -> std::io::Result<()> {
-    use std::process::{Command, Stdio};
     let url = https(target).map_err(std::io::Error::other)?;
-    let mut child = Command::new("xdg-open")
-        .arg(url.as_str())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    open::that_detached(url.as_str())
 }
 
 // The callback listener belongs to this attempt. Only the SDK may redeem

@@ -83,7 +83,9 @@ pub struct Timeline {
     pub(crate) measure: Text,
     pub selection: Option<crate::card_actions::Selection>,
     pub copied_link: bool,
+    #[cfg(any(test, feature = "fake"))]
     pub photo: syna::assets::Image,
+    #[cfg(any(test, feature = "fake"))]
     pub route: syna::core::Bitmap,
     pub previews: inline::Previews,
     pub member: Option<u64>,
@@ -158,6 +160,7 @@ impl Timeline {
         ] {
             view::validate_thread(doc, path)?;
         }
+        #[cfg(any(test, feature = "fake"))]
         let photo = ui.assets.image(
             &mut ui.world,
             "postcard",
@@ -182,7 +185,9 @@ impl Timeline {
             selection: None,
             copied_link: false,
             measure,
+            #[cfg(any(test, feature = "fake"))]
             photo,
+            #[cfg(any(test, feature = "fake"))]
             route: crate::gallery::fixture_route(),
             previews: Default::default(),
             member: None,
@@ -229,13 +234,18 @@ impl Timeline {
                         .content_widths()
                         .1
                     + 20.;
-                let quote = measure
-                    .shaped(&card.reply, 13., 1., limit)
-                    .content_widths()
-                    .1;
+                let quote = card.reply.as_ref().map_or(0., |q| {
+                    let text = measure
+                        .shaped(&q.excerpt, 13., 1., limit)
+                        .content_widths()
+                        .1;
+                    let name = measure.shaped(&q.author, 12., 1., limit).content_widths().1;
+                    16. + text.max(name).max(92.) + if q.thumbnail { 37. } else { 0. }
+                });
                 (shape.content_widths().1 + 2.)
                     .max(header)
                     .max(quote)
+                    .max(card.reaction_width(limit))
                     .ceil()
                     .min(limit)
             } else {
@@ -252,10 +262,7 @@ impl Timeline {
             } else {
                 h.max(20.)
             };
-            let height = card.body_top(width)
-                + text_height
-                + 10.
-                + if card.tiles.is_empty() { 0. } else { 16. };
+            let height = card.body_top(width) + text_height + 10. + card.footer_height(width);
             self.geometry.insert(card.key, Size { width, height });
             (card.key, height)
         }));
@@ -309,12 +316,18 @@ impl Timeline {
         }
     }
 
-    #[cfg(feature = "live")]
     pub fn visible_photos(&self) -> Vec<u64> {
         let mut ids = Vec::new();
         for (key, _) in self.list.rows() {
             let row = self.items.iter().find(|c| c.key == key).unwrap();
             let top = self.list.row_top(key).unwrap() as f32;
+            if let Some(q) = &row.reply
+                && q.thumbnail
+                && top + 34. < self.size.height
+                && top + 74. > 0.
+            {
+                ids.push(q.id);
+            }
             for (i, tile) in row.tiles.iter().enumerate() {
                 let rect = row.tile_rect(i, self.geometry[&key].width);
                 if top + rect.y < self.size.height && top + rect.y + rect.size.height > 0. {
@@ -333,7 +346,13 @@ impl Timeline {
         fit_editor(ui, &mut self.field, input)
     }
 
-    pub fn redraw(&mut self, ui: &mut Ui, frame: &mut Frame, selected: bool) {
+    pub fn redraw(
+        &mut self,
+        ui: &mut Ui,
+        frame: &mut Frame,
+        selected: bool,
+        faces: &BTreeMap<u64, syna::core::Bitmap>,
+    ) {
         prepare_editor(
             ui,
             &mut self.field,
@@ -367,8 +386,10 @@ impl Timeline {
                 (false, false) => 0xffffffff,
             };
             if self.dirty || created.contains(&key) {
-                let model = view::message(item, width, &self.previews);
+                let model =
+                    view::message(item, width, &self.previews, faces, Some(&mut self.measure));
                 screen.reconcile_with(ui, &self.template, &model).unwrap();
+                item.decorate_preview(ui, screen, width, &self.previews, faces);
                 if let Some(body) = screen.part("body") {
                     let (shape, styles) = item.shape(&mut self.measure, width);
                     item.decorate(ui, body, shape, styles, self.selection.as_ref());
@@ -409,6 +430,7 @@ impl Inbox {
         if let Some(target) = self.flow.active {
             let room = self.accounts.store.room(target).unwrap();
             let items = self.flow.rooms[&target].project(room);
+            #[cfg(any(test, feature = "fake"))]
             if !self.connected_mode() {
                 for tile in items.iter().flat_map(|c| &c.tiles) {
                     let pixels = if tile.id == 92 {
@@ -500,7 +522,6 @@ impl Inbox {
         }
         let mut submit = if can_post { "Send" } else { "" };
         let mut search = "Find";
-        #[cfg(feature = "live")]
         if let Some(live) = &self.live {
             if room.access == domain::Access::Invited {
                 action = "Join";
@@ -516,8 +537,9 @@ impl Inbox {
             }
         }
         if let Some(fwd) = self.forward.as_ref().filter(|f| f.to == Some(target)) {
+            jump = "Forward here".into();
             info = format!(
-                "Ctrl+Shift+F to forward here · Esc cancels · {}",
+                "Esc cancels · {}",
                 rich::excerpt(fwd.message.body.summary(), 30)
             );
         }

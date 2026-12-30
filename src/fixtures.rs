@@ -140,13 +140,6 @@ pub fn room(name: &str, preview: &str, unread: u32) -> Room {
     }
 }
 
-#[derive(Default)]
-pub struct Accounts {
-    pub store: Store,
-    pub sources: BTreeMap<Session, Box<dyn Feed>>,
-    pub rows: BTreeMap<Conversation, u64>,
-}
-
 impl Accounts {
     pub fn mixed() -> (Self, BTreeMap<u64, Chat>) {
         let mut accounts = Self::default();
@@ -169,11 +162,6 @@ impl Accounts {
             chats.insert(chat.key, chat);
         }
         (accounts, chats)
-    }
-    pub fn remove(&mut self, session: Session) {
-        self.store.streams.remove(&session);
-        self.sources.remove(&session);
-        self.rows.retain(|target, _| target.session != session);
     }
 }
 
@@ -333,10 +321,6 @@ fn fixtures() -> impl Iterator<Item = (Kind, Chat)> {
     })
 }
 
-pub fn sample_chats() -> impl Iterator<Item = Chat> {
-    fixtures().map(|(_, chat)| chat)
-}
-
 // The first page is cached. Older pages arrive separately so prepending
 // and restoring a reader do not rely on complete history being mounted.
 pub fn history(first: u64, end: u64) -> Vec<Message> {
@@ -382,6 +366,7 @@ pub fn history(first: u64, end: u64) -> Vec<Message> {
             if id == 99 {
                 m.reactions.push(crate::rich::Reaction {
                     emoji: "👍".into(),
+                    peers: vec![],
                     count: 2,
                     mine: false,
                 });

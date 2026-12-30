@@ -15,6 +15,7 @@ fn main() {
         "conversation",
         "composer",
         "message",
+        "message-menu",
         "gallery",
         "accounts",
         "search",

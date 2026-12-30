@@ -130,7 +130,6 @@ impl Query {
         })
     }
 
-    #[cfg(feature = "live")]
     pub fn remote_text(&self) -> String {
         if self.text.is_empty() {
             self.conditions

@@ -31,10 +31,11 @@ pub fn group(cards: Vec<Card>) -> Vec<Card> {
         };
         // The newest key survives prepending an older page of the album.
         row.key = card.key;
+        row.protected |= card.protected;
         if !row.detail.starts_with("First unread") {
             row.detail = card.detail;
         }
-        if row.reply.is_empty() {
+        if row.reply.is_none() {
             row.reply = card.reply;
         }
         if !row.body.is_empty() && !card.body.is_empty() {
@@ -56,6 +57,7 @@ pub fn group(cards: Vec<Card>) -> Vec<Card> {
         row.spans.extend(card.spans);
         row.actions.extend(card.actions);
         row.tiles.extend(card.tiles);
+        row.reactions.extend(card.reactions);
     }
     rows
 }
@@ -71,7 +73,7 @@ impl Tile {
 
 impl Card {
     fn media_top(&self) -> f32 {
-        if self.reply.is_empty() { 34. } else { 56. }
+        if self.reply.is_none() { 34. } else { 79. }
     }
 
     pub fn media_height(&self, width: f32) -> f32 {
@@ -189,9 +191,7 @@ impl Timeline {
 pub struct Previews {
     pub images: BTreeMap<u64, Bitmap>,
     pub failed: BTreeMap<u64, &'static str>,
-    #[cfg(feature = "live")]
     pending: BTreeMap<u64, (u64, tokio::sync::oneshot::Sender<()>)>,
-    #[cfg(feature = "live")]
     serial: u64,
 }
 
@@ -199,12 +199,10 @@ impl Previews {
     pub fn clear(&mut self) {
         self.images.clear();
         self.failed.clear();
-        #[cfg(feature = "live")]
         self.pending.clear();
     }
 }
 
-#[cfg(feature = "live")]
 impl Previews {
     pub fn retain(&mut self, valid: impl Fn(&u64) -> bool) {
         self.images.retain(|id, _| valid(id));
@@ -275,7 +273,6 @@ impl Previews {
 }
 
 // Bound decoded inline images independently from the full-window viewer.
-#[cfg(feature = "live")]
 pub fn thumbnail(source: &Bitmap) -> Bitmap {
     let (w, h) = (usize::from(source.width), usize::from(source.height));
     let longest = w.max(h);

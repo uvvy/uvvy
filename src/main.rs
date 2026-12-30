@@ -1,19 +1,25 @@
-#![cfg_attr(feature = "live", recursion_limit = "256")]
+#![recursion_limit = "256"]
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod art;
+#[cfg(any(test, feature = "fake"))]
 mod cache_bench;
 mod card_actions;
 mod cli;
 mod domain;
+#[cfg(any(test, feature = "fake"))]
 mod fixtures;
 mod gallery;
 mod inline;
 mod interaction;
-#[cfg(feature = "live")]
 mod live;
+mod message;
+mod message_menu;
 mod model;
 #[cfg(test)]
 mod product_test;
 mod rail;
+#[cfg(any(test, feature = "fake"))]
 mod replay;
 mod rich;
 mod search;
@@ -22,18 +28,21 @@ mod timeline;
 mod view;
 mod workflow;
 
-use domain::{Connection, Conversation, Packet};
+use domain::Conversation;
+#[cfg(any(test, feature = "fake"))]
+use domain::{Connection, Packet};
 use inline::MediaParts;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
     time::Duration,
 };
+use syna::messaging::SendError;
 use syna::{
     animation::Frame,
     extract::Extractor,
     host::{self, Application, Event, HostContext, Key, NamedKey, Scroll},
-    messaging::{Handler, Messenger, SendError},
+    messaging::{Handler, Messenger},
     prelude::*,
     text::Text,
     widgets::accessibility::ListRequest,
@@ -108,31 +117,34 @@ fn primary() -> Arc<[u8]> {
 
 enum Mail {
     SettingsSaved(bool),
+    #[cfg(any(test, feature = "fake"))]
     Fixture(Box<Packet>),
-    #[cfg(feature = "live")]
     Live(domain::Session, Box<live::Notice>),
 }
 
 struct Inbox {
-    #[cfg(feature = "live")]
     live: Option<live::Live>,
     finder: search::Finder,
     root: Container,
     left: Container,
     timeline: Timeline,
     gallery: gallery::Gallery,
+    menu: message_menu::Popup,
     forward: Option<card_actions::Forward>,
     flow: Workflow,
     cursor: [f32; 2],
     pressed: Option<Entity>,
+    inline_press: Option<(Entity, message::Inline)>,
     selecting: bool,
+    #[cfg(any(test, feature = "fake"))]
     next_tick: Option<Duration>,
+    #[cfg(any(test, feature = "fake"))]
     state_path: Option<std::path::PathBuf>,
 
     ui: Ui,
     extractor: Extractor,
     size: Size,
-    accounts: fixtures::Accounts,
+    accounts: domain::Accounts,
     address: Option<Messenger<Mail>>,
     chats: BTreeMap<u64, model::Chat>,
     query: String,
@@ -155,11 +167,20 @@ struct Inbox {
 }
 
 impl Inbox {
+    #[cfg(any(test, feature = "fake"))]
     fn new() -> Result<Self, String> {
         Self::with_fonts(&bundled_fonts())
     }
 
+    #[cfg(any(test, feature = "fake"))]
     fn with_fonts(stack: &[Arc<[u8]>]) -> Result<Self, String> {
+        Self::build(stack, domain::Accounts::mixed())
+    }
+
+    fn build(
+        stack: &[Arc<[u8]>],
+        (accounts, chats): (domain::Accounts, BTreeMap<u64, model::Chat>),
+    ) -> Result<Self, String> {
         let engine = || Text::new(stack.iter().cloned(), 1024 * 1024);
         let template = include!(concat!(env!("OUT_DIR"), "/chat-card.rs"));
         let heading = include!(concat!(env!("OUT_DIR"), "/header.rs"));
@@ -214,13 +235,13 @@ impl Inbox {
                 FlexItem::weighted(1.),
             )
             .unwrap();
-        let (accounts, chats) = fixtures::Accounts::mixed();
         list.replace(chats.keys().map(|&key| (key, ROW)));
         let gallery = gallery::Gallery::new(&mut ui, shell);
+        let menu = message_menu::Popup::new(&mut ui, shell);
         let mut app = Self {
+            menu,
             gallery,
             forward: None,
-            #[cfg(feature = "live")]
             live: None,
             finder: search::Finder::default(),
             root: shell,
@@ -235,8 +256,11 @@ impl Inbox {
             flow: Workflow::default(),
             cursor: [0., 0.],
             pressed: None,
+            inline_press: None,
             selecting: false,
+            #[cfg(any(test, feature = "fake"))]
             next_tick: None,
+            #[cfg(any(test, feature = "fake"))]
             state_path: None,
             ui,
             extractor: Extractor::default(),
@@ -261,14 +285,7 @@ impl Inbox {
     }
 
     fn connected_mode(&self) -> bool {
-        #[cfg(feature = "live")]
-        {
-            self.live.is_some()
-        }
-        #[cfg(not(feature = "live"))]
-        {
-            false
-        }
+        self.live.is_some()
     }
 
     fn split(&self) -> bool {
@@ -431,7 +448,6 @@ impl Inbox {
         if !term.is_empty() && self.before_filter.is_none() {
             self.before_filter = self.list.selected().map(|key| (key, self.list.offset()));
         }
-        #[cfg(feature = "live")]
         let keys = if let Some(live) = &self.live {
             let mut rows = keys;
             rows.sort_by_key(|(key, _)| std::cmp::Reverse(live.rank(*key)));
@@ -458,6 +474,7 @@ impl Inbox {
         }
     }
 
+    #[cfg(any(test, feature = "fake"))]
     fn receive(&mut self, packet: Packet) {
         let session = packet.target.session;
         let mut refilter = false;
@@ -513,6 +530,7 @@ impl Inbox {
         }
     }
 
+    #[cfg(any(test, feature = "fake"))]
     fn simulate(&mut self, key: NamedKey) {
         if self.connected_mode() {
             return;
@@ -549,6 +567,7 @@ impl Inbox {
         self.enqueue(event);
     }
 
+    #[cfg(any(test, feature = "fake"))]
     fn enqueue(&mut self, event: Packet) {
         // A fixture producer is already on the owner thread. If the
         // mailbox is full, the per-session sequencer can stage it directly.
@@ -564,13 +583,11 @@ impl Inbox {
     }
 
     fn draw(&mut self, now: Duration) -> host::Frame {
-        #[cfg(feature = "live")]
         if self.finder.open() && self.live.as_ref().is_some_and(|live| live.open) {
             self.close_search();
         }
         self.chrome();
         let connected = self.connected_mode();
-        #[cfg(feature = "live")]
         let visible = self.left_visible() && !self.finder.open() && self.gallery.current.is_none();
         let ui = &mut self.ui;
         let selected = self.list.selected();
@@ -587,7 +604,6 @@ impl Inbox {
             let source = match selected {
                 _ if self.forward.is_some() => "Forward to… · Esc cancels".into(),
                 Some(key) => self.chats[&key].source(),
-                #[cfg(feature = "live")]
                 None if self.live.as_ref().is_some_and(live::Live::restoring) => {
                     "Restoring accounts…".into()
                 }
@@ -646,9 +662,9 @@ impl Inbox {
             mounted.insert(key);
             row
         });
-        #[cfg(feature = "live")]
+        let mut faces = BTreeMap::new();
         if let Some(live) = &mut self.live {
-            let targets = if visible && !live.open {
+            let mut targets = if visible && !live.open {
                 self.list
                     .rows()
                     .map(|(key, _)| self.chats[&key].target)
@@ -656,6 +672,30 @@ impl Inbox {
             } else {
                 BTreeSet::new()
             };
+            if let Some(active) = self.flow.active
+                && !live.open
+            {
+                for local in self
+                    .timeline
+                    .list
+                    .rows()
+                    .filter_map(|(key, _)| self.timeline.items.iter().find(|c| c.key == key))
+                    .flat_map(|c| {
+                        c.reactions
+                            .iter()
+                            .flat_map(|(_, r)| r.participants().iter().copied())
+                    })
+                {
+                    let peer = Conversation {
+                        session: active.session,
+                        local,
+                    };
+                    targets.insert(peer);
+                    if let Some(bitmap) = live.avatar(peer) {
+                        faces.insert(local, bitmap.clone());
+                    }
+                }
+            }
             live.show_avatars(targets);
         }
 
@@ -685,7 +725,6 @@ impl Inbox {
                     .unwrap();
             }
             card.update(ui, &mut frame).unwrap();
-            #[cfg(feature = "live")]
             if let Some(live) = &self.live
                 && let Some(slot) = card.entity(&["portrait", "photo"])
             {
@@ -704,9 +743,9 @@ impl Inbox {
                 ui,
                 &mut frame,
                 self.flow.focus == Focus::History || self.flow.focus == Focus::Search,
+                &faces,
             );
         }
-        #[cfg(feature = "live")]
         if let (Some(target), Some(live)) = (self.flow.active, &mut self.live) {
             let visible = if live.open || self.finder.open() || self.gallery.current.is_some() {
                 Vec::new()
@@ -716,11 +755,11 @@ impl Inbox {
             self.timeline.previews.request(&visible, target, live);
         }
         self.gallery.draw(ui, &mut frame, self.size, &self.accounts);
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             live.draw(ui, &mut frame, self.size);
         }
         self.draw_search(&mut frame);
+        self.draw_message_menu(&mut frame);
         let ui = &mut self.ui;
         let stats = ui
             .update_frame_with_layout(
@@ -777,9 +816,9 @@ impl Inbox {
 impl Handler<Mail, HostContext<'_>> for Inbox {
     fn handle(&mut self, mail: Mail, host: &mut HostContext<'_>) {
         match mail {
+            #[cfg(any(test, feature = "fake"))]
             Mail::Fixture(packet) => self.receive(*packet),
             Mail::SettingsSaved(ok) => self.finder.save_failed = !ok,
-            #[cfg(feature = "live")]
             Mail::Live(session, notice) => self.notice(session, *notice),
         }
         self.finder.invalidate();
@@ -791,7 +830,6 @@ impl Application for Inbox {
     type Message = Mail;
     fn started(&mut self, address: Messenger<Mail>, _: &mut HostContext<'_>) {
         self.finder.start_writer(address.clone());
-        #[cfg(feature = "live")]
         self.restore_accounts(&address);
         self.address = Some(address);
     }
@@ -868,7 +906,42 @@ impl Application for Inbox {
 
 fn main() -> Result<(), String> {
     let mode = cli::parse(std::env::args().skip(1))?;
-    match mode {
+    let (mut app, book_path) = match mode {
+        cli::Mode::Live => {
+            let mut app = Inbox::build(&desktop_fonts(), Default::default())?;
+            app.enable_live()?;
+            (
+                app,
+                Some(
+                    live::data_dir()
+                        .map_err(str::to_owned)?
+                        .join("organization.json"),
+                ),
+            )
+        }
+        #[cfg(feature = "fake")]
+        cli::Mode::Fake => {
+            let mut app = Inbox::with_fonts(&desktop_fonts())?;
+            app.restore_profile()?;
+            let path = app
+                .state_path
+                .as_ref()
+                .map(|p| p.with_added_extension("organization.json"));
+            (app, path)
+        }
+        #[cfg(feature = "fake")]
+        cli::Mode::Headless => {
+            let mut app = Inbox::new()?;
+            app.draw(Duration::ZERO);
+            let pixels = syna::render::cpu_frame(
+                app.extractor.scene(),
+                SIZE.width as u16,
+                SIZE.height as u16,
+            );
+            return std::fs::write("inbox.png", pixels.into_png().unwrap())
+                .map_err(|e| e.to_string());
+        }
+        #[cfg(feature = "fake")]
         cli::Mode::Replay(seed) => {
             println!(
                 "{}",
@@ -876,42 +949,11 @@ fn main() -> Result<(), String> {
             );
             return Ok(());
         }
+        #[cfg(feature = "fake")]
         cli::Mode::Bench(count, seed) => {
             println!("{}", cache_bench::bench(count, seed)?);
             return Ok(());
         }
-        _ => {}
-    }
-    if matches!(mode, cli::Mode::Headless) {
-        let mut app = Inbox::new()?;
-        app.draw(Duration::ZERO);
-        let pixels =
-            syna::render::cpu_frame(app.extractor.scene(), SIZE.width as u16, SIZE.height as u16);
-        return std::fs::write("inbox.png", pixels.into_png().unwrap()).map_err(|e| e.to_string());
-    }
-    let mut app = Inbox::with_fonts(&desktop_fonts())?;
-    #[cfg(feature = "live")]
-    if matches!(mode, cli::Mode::Live) {
-        if !cfg!(target_os = "linux") {
-            return Err("Live mode requires the Linux Secret Service backend".into());
-        }
-        app.enable_live()?;
-    }
-    if !app.connected_mode() {
-        app.restore_profile()?;
-    }
-    let book_path = if app.connected_mode() {
-        std::env::var_os("XDG_DATA_HOME")
-            .map(std::path::PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| {
-                std::env::var_os("HOME").map(|p| std::path::PathBuf::from(p).join(".local/share"))
-            })
-            .map(|dir| dir.join("uvvy/organization.json"))
-    } else {
-        app.state_path
-            .as_ref()
-            .map(|p| p.with_added_extension("organization.json"))
     };
     if let Some(path) = book_path {
         app.finder.book =

@@ -634,7 +634,7 @@ fn rich_cards_poll_reaction_copy_and_album_navigation() {
     assert_eq!(poll(&d)[0], (true, Some(3)));
     d.card_action(rich::Action::Vote(1));
     assert_eq!(&poll(&d)[..2], &[(false, Some(2)), (true, Some(5))]);
-    d.card_action(rich::Action::React);
+    d.card_action(rich::Action::React("👍".into()));
     d.paint();
     d.ctrl("c");
     assert!(d.clipboard.read().unwrap().contains("👍"));
@@ -832,4 +832,194 @@ fn native_shortcuts_separate_equal_folder_names_and_collapse_on_short_windows() 
     let all = d.rail.entity(&["all"]).unwrap();
     d.button(all);
     assert_eq!(d.count, 1000);
+}
+
+impl Driver {
+    fn menu_at(&mut self, entity: Entity) {
+        let b = self.ui.accessible_bounds(entity).unwrap();
+        for change in [
+            PointerChange::Down(PointerButton::Secondary),
+            PointerChange::Up(PointerButton::Secondary),
+        ] {
+            self.event(Event::Pointer {
+                position: [b.x + b.size.width * 0.5, b.y + b.size.height * 0.5],
+                change,
+                modifiers: Default::default(),
+            });
+        }
+    }
+
+    fn menu_button(&mut self, title: &str) {
+        let id = self
+            .menu
+            .buttons()
+            .find(|(_, s)| *s == title)
+            .unwrap_or_else(|| {
+                panic!(
+                    "no {title} in {:?}",
+                    self.menu.buttons().map(|(_, s)| s).collect::<Vec<_>>()
+                )
+            })
+            .0;
+        self.button(id);
+    }
+}
+
+#[test]
+fn message_menu_targets_clicked_message_and_confirms_forwarding() {
+    use syna::edit::Clipboard;
+    let mut d = Driver::new(WIDE);
+    d.open(1);
+    let source = d.flow.active.unwrap();
+    let dest = d
+        .chats
+        .values()
+        .find(|c| {
+            c.target.session == source.session
+                && c.key != 1
+                && d.accounts.store.room(c.target).unwrap().access == domain::Access::Member
+        })
+        .unwrap()
+        .clone();
+    d.open(dest.key);
+    d.open(1);
+    d.timeline.list.apply(ListAction::Last);
+    d.paint();
+    let bubble = d.timeline.cards[&99].entity(&["bubble"]).unwrap();
+    d.menu_at(bubble);
+    assert_eq!(d.timeline.selected_message(), Some(99));
+    d.capture("menu");
+    d.menu_button("React with 🔥");
+    assert!(
+        d.accounts.store.room(source).unwrap().messages[&99]
+            .reactions
+            .iter()
+            .any(|r| r.emoji == "🔥" && r.mine)
+    );
+    assert!(d.menu.buttons().next().is_none());
+    d.press(NamedKey::ContextMenu);
+    d.menu_button("Copy text");
+    assert_eq!(d.clipboard.read().unwrap(), "Count me in!");
+    d.press(NamedKey::ContextMenu);
+    d.menu_button("Reply");
+    assert_eq!(d.flow.rooms[&source].reply, Some(99));
+    assert_eq!(d.flow.focus, Focus::Composer);
+    d.action();
+    d.menu_at(bubble);
+    d.menu_button("Forward");
+    d.capture("forward-menu");
+    d.menu_button(&rich::excerpt(&dest.name, 22));
+    assert_eq!(d.flow.active, Some(dest.target));
+    assert!(d.flow.rooms[&dest.target].sends.is_empty());
+    let confirm = d.timeline.top.part("jump").unwrap();
+    d.button(confirm);
+    assert!(
+        d.flow.rooms[&dest.target]
+            .sends
+            .last()
+            .unwrap()
+            .text
+            .contains("Count me in!")
+    );
+}
+
+#[test]
+fn reply_preview_and_wrapping_reactions_are_independent_click_targets() {
+    let mut d = Driver::new(Size {
+        width: 360.,
+        ..WIDE
+    });
+    d.open(1);
+    let source = d.flow.active.unwrap();
+    let room = d.accounts.store.room_mut(source).unwrap();
+    let photo = room.messages.get_mut(&92).unwrap();
+    photo.body = domain::Body::Text(
+        "Which of these routes should we take on Saturday morning? Bring a map.".into(),
+    );
+    let msg = room.messages.get_mut(&99).unwrap();
+    msg.reply_to = Some(92);
+    for emoji in ["🔥", "👏", "🎉", "😁", "❤️", "🥰", "🤝"] {
+        msg.reactions.push(rich::Reaction {
+            emoji: emoji.into(),
+            mine: emoji == "🔥",
+            count: 1,
+            peers: vec![],
+        });
+    }
+    d.refresh_thread();
+    d.timeline.list.apply(ListAction::Last);
+    d.paint();
+    d.capture("quotes");
+    let row = &d.timeline.cards[&99];
+    let image = row
+        .entity(&[
+            "bubble", "content", "quote", "inset", "panel", "preview", "photo",
+        ])
+        .unwrap();
+    assert!(d.ui.world.resolve(image, PaintStyle::BITMAP).is_some());
+    let mut controls = d
+        .inline_buttons()
+        .into_iter()
+        .filter(|(_, a, _)| matches!(a, message::Inline::React(99, _)));
+    let first = controls.next().unwrap().0;
+    let fire = controls.next().unwrap().0;
+    let last = controls.next_back().unwrap().0;
+    let bounds = |id| d.ui.accessible_bounds(id).unwrap();
+    assert!(bounds(last).y > bounds(first).y);
+    assert!(
+        bounds(last).y + 22.
+            <= bounds(row.entity(&["bubble"]).unwrap()).y
+                + bounds(row.entity(&["bubble"]).unwrap()).size.height
+    );
+    d.button(fire);
+    assert!(
+        !d.accounts.store.room(source).unwrap().messages[&99]
+            .reactions
+            .iter()
+            .any(|r| r.emoji == "🔥")
+    );
+    d.button(image);
+    assert_eq!(d.timeline.selected_message(), Some(92));
+}
+
+#[test]
+fn message_menu_dismisses_on_stale_targets_and_respects_restrictions() {
+    let mut d = Driver::new(SIZE);
+    d.open(1);
+    let room = d.flow.active.unwrap();
+    d.timeline.list.apply(ListAction::Last);
+    d.paint();
+    d.press(NamedKey::ContextMenu);
+    assert!(d.menu.buttons().any(|(_, s)| s == "Reply"));
+    d.click([4., 4.]);
+    assert!(d.menu.buttons().next().is_none());
+    assert_eq!(d.flow.active, Some(room));
+    d.press(NamedKey::ContextMenu);
+    let history = d.accounts.store.room_mut(room).unwrap();
+    history.access = domain::Access::ReadOnly;
+    history.messages.get_mut(&100).unwrap().protected = true;
+    d.refresh_thread();
+    d.paint();
+    assert!(d.menu.buttons().next().is_none());
+    d.press(NamedKey::ContextMenu);
+    assert_eq!(
+        d.menu.buttons().map(|(_, s)| s).collect::<Vec<_>>(),
+        ["Personal labels…"]
+    );
+    d.press(NamedKey::Escape);
+    assert!(d.menu.buttons().next().is_none());
+}
+
+#[test]
+fn message_menu_on_album_photo_replies_to_that_member() {
+    let mut d = Driver::new(WIDE);
+    d.open(1);
+    d.timeline.list.apply(ListAction::Select(93));
+    d.paint();
+    let tile = d.timeline.cards[&93].tile("92").unwrap();
+    d.menu_at(tile);
+    assert!(d.menu.buttons().any(|(_, s)| s == "Open photo"));
+    d.press(NamedKey::ArrowDown);
+    d.press(NamedKey::Enter);
+    assert_eq!(d.flow.rooms[&d.flow.active.unwrap()].reply, Some(92));
 }

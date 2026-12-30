@@ -1,5 +1,5 @@
 //! Conversation state outlives both panes and every mounted row.
-use crate::domain::{Conversation, Message, Room};
+use crate::domain::{Conversation, Room};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use syna::prelude::{KeyedList, ListAction};
@@ -123,7 +123,6 @@ impl Reading {
                 let display = crate::rich::Presentation::project(
                     &message.body,
                     self.revealed.get(&message.id) == Some(&message.revision),
-                    &message.reactions,
                 );
                 let name = if mine.is_some() || message.own {
                     "You"
@@ -134,7 +133,6 @@ impl Reading {
                 };
                 let body = if message.media == "photo"
                     && matches!(&message.body, crate::domain::Body::Media(label) if label=="Photo")
-                    && message.reactions.is_empty()
                 {
                     String::new()
                 } else if matches!(message.body, crate::domain::Body::Text(_))
@@ -160,6 +158,7 @@ impl Reading {
                 let key = mine.map_or(message.id, |s| s.key);
                 Card {
                     key,
+                    protected: message.protected,
                     mine: mine.is_some() || message.own,
                     tiles: if message.is_photo() {
                         vec![crate::inline::Tile {
@@ -188,7 +187,14 @@ impl Reading {
                     } else {
                         sub.into()
                     },
-                    reply: quote(room, message.reply_to),
+                    reply: preview(room, message.reply_to, message.quote_text.as_deref()),
+                    reactions: message
+                        .reactions
+                        .iter()
+                        .filter(|r| r.count > 0 && !r.emoji.is_empty())
+                        .take(12)
+                        .map(|r| (key, r.clone()))
+                        .collect(),
                 }
             })
             .collect();
@@ -202,13 +208,15 @@ impl Reading {
             }
             cards.push(Card {
                 mine: true,
+                protected: false,
                 key: send.key,
                 body: send.text.clone(),
                 spans: vec![],
                 actions: vec![],
                 author: "You".into(),
                 detail: send.status.label().into(),
-                reply: quote(room, send.parent),
+                reply: preview(room, send.parent, None),
+                reactions: vec![],
                 tiles: vec![],
             });
         }
@@ -216,16 +224,62 @@ impl Reading {
     }
 }
 
-pub fn quote(room: &Room, parent: Option<u64>) -> String {
-    let Some(message) = parent.and_then(|id| room.messages.get(&id)) else {
-        return String::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplyPreview {
+    pub id: u64,
+    pub author: String,
+    pub excerpt: String,
+    pub thumbnail: bool,
+}
+
+fn preview(room: &Room, parent: Option<u64>, quoted: Option<&str>) -> Option<ReplyPreview> {
+    let id = parent?;
+    let Some(m) = room.messages.get(&id) else {
+        return Some(ReplyPreview {
+            id,
+            author: "Reply".into(),
+            excerpt: "Original message unavailable".into(),
+            thumbnail: false,
+        });
     };
-    let line = message.body.summary().lines().next().unwrap_or_default();
-    format!("↳ {}", crate::rich::excerpt(line, 44))
+    let author = if m.own {
+        "You"
+    } else if m.sender.is_empty() {
+        "Message"
+    } else {
+        &m.sender
+    };
+    let text = match &m.body {
+        crate::domain::Body::Text(_) | crate::domain::Body::Media(_) => quoted,
+        crate::domain::Body::Formatted(r) if !r.hidden() => quoted,
+        _ => None,
+    }
+    .unwrap_or_else(|| m.body.summary());
+    let text = text
+        .strip_prefix(author)
+        .and_then(|s| s.strip_prefix(" · "))
+        .unwrap_or(text);
+    let excerpt = text
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or(if m.is_photo() { "Photo" } else { "" });
+    Some(ReplyPreview {
+        id,
+        author: author.into(),
+        excerpt: crate::rich::excerpt(excerpt, 120),
+        thumbnail: m.is_photo(),
+    })
+}
+
+pub fn quote(room: &Room, parent: Option<u64>) -> String {
+    preview(room, parent, None)
+        .map(|p| format!("↳ {} · {}", p.author, crate::rich::excerpt(&p.excerpt, 44)))
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Card {
+    pub protected: bool,
     pub mine: bool,
     pub key: u64,
     pub author: String,
@@ -233,7 +287,8 @@ pub struct Card {
     pub body: String,
     pub spans: Vec<crate::rich::Span>,
     pub actions: Vec<(std::ops::Range<usize>, crate::rich::Action)>,
-    pub reply: String,
+    pub reply: Option<ReplyPreview>,
+    pub reactions: Vec<(u64, crate::rich::Reaction)>,
     pub tiles: Vec<crate::inline::Tile>,
 }
 
@@ -300,9 +355,10 @@ pub struct Workflow {
     pub folders: [Position; 3],
 }
 
+#[cfg(any(test, feature = "fake"))]
 #[derive(Serialize, Deserialize)]
 pub struct CachedRoom {
     pub state: Reading,
-    pub messages: Vec<Message>,
+    pub messages: Vec<crate::domain::Message>,
     pub unread: u32,
 }

@@ -1,8 +1,11 @@
-//! Secret Service owns login tokens and the random SDK database key.
+//! The OS credential store protects the login and random SDK database key.
 //! A new login after logout receives a new database directory.
 use super::*;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
+
+#[cfg(any(windows, test))]
+mod windows;
 
 #[derive(Serialize, Deserialize)]
 pub struct Vault {
@@ -21,7 +24,7 @@ impl Drop for Vault {
     }
 }
 
-const LOCKED: &str = "Unlock the Secret Service keyring and try again";
+const LOCKED: &str = "Unlock the system credential store and try again";
 
 #[cfg(not(test))]
 fn entry(id: AccountId) -> Result<keyring::Entry> {
@@ -65,6 +68,11 @@ impl Vault {
                     return Ok(None);
                 }
                 if account.adapter == "matrix" {
+                    #[cfg(all(windows, not(test)))]
+                    if let Some((server, session)) = windows::read(&data.path()?, &data.key)? {
+                        data.server = Some(server);
+                        data.session = Some(session);
+                    }
                     match (&data.server, &data.session) {
                         (None, None) if restore_only => return Ok(None),
                         (Some(_), None) | (None, Some(_)) => {
@@ -102,6 +110,18 @@ impl Vault {
     }
     pub async fn save(&self) -> Result<()> {
         let id = self.account.ok_or(LOCKED)?;
+        #[cfg(all(windows, not(test)))]
+        if id.adapter == "matrix" {
+            let path = self.path()?;
+            let key = Secret::new(self.key.clone());
+            let session = Secret::new(self.session.clone().ok_or("Missing Matrix session")?);
+            let server = self.server.clone().ok_or("Missing Matrix server")?;
+            return tokio::task::spawn_blocking(move || {
+                windows::write(&path, &key, &server, &session)
+            })
+            .await
+            .map_err(|_| LOCKED)?;
+        }
         let value = self.encoded()?;
         tokio::task::spawn_blocking(move || entry(id)?.set_password(&value).map_err(|_| LOCKED))
             .await
@@ -114,13 +134,8 @@ impl Vault {
             .map_err(|_| LOCKED)?
     }
     pub fn path(&self) -> Result<PathBuf> {
-        let base = std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
-            .ok_or("Missing data directory")?;
-        let path = base
-            .join("uvvy/sessions")
+        let path = data_dir()?
+            .join("sessions")
             .join(self.folder.simple().to_string());
         let mut dirs = std::fs::DirBuilder::new();
         #[cfg(unix)]

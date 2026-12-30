@@ -257,7 +257,7 @@ impl Live {
 impl Inbox {
     pub fn enable_live(&mut self) -> std::result::Result<(), String> {
         self.live = Some(Live::new(&mut self.ui, self.root)?);
-        self.accounts = fixtures::Accounts::default();
+        self.accounts = domain::Accounts::default();
         self.chats.clear();
         self.rebuild(false);
         self.resize(DESKTOP);
@@ -528,7 +528,7 @@ impl Inbox {
         true
     }
 
-    fn manage_message(&mut self, delete: bool) {
+    pub(crate) fn manage_message(&mut self, delete: bool) {
         let Some(target) = self.flow.active else {
             return;
         };

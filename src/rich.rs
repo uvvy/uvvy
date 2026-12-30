@@ -37,6 +37,7 @@ impl Rich {
         }
     }
 
+    #[cfg(any(test, feature = "fake"))]
     pub fn markdown(source: &str) -> Body {
         use syna_markdown::{Document, InlineKind, Kind};
         let mut text = String::new();
@@ -115,6 +116,9 @@ pub struct Reaction {
     pub emoji: String,
     pub count: usize,
     pub mine: bool,
+    /// Account-local peer keys supplied by the service, when visible.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub peers: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,7 +127,7 @@ pub enum Action {
     Vote(usize),
     Reveal,
     Link(String),
-    React,
+    React(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -163,7 +167,7 @@ impl Presentation {
         }
     }
 
-    pub fn project(body: &Body, revealed: bool, reactions: &[Reaction]) -> Self {
+    pub fn project(body: &Body, revealed: bool) -> Self {
         let mut p = Self::default();
         match body {
             Body::Formatted(rich) if rich.hidden() && !revealed => {
@@ -219,22 +223,6 @@ impl Presentation {
             }
             _ => p.text = body.summary().to_owned(),
         }
-        if !reactions.is_empty() {
-            p.text.push('\n');
-            for r in reactions.iter().take(12) {
-                let label = format!(
-                    "{} {}{}   ",
-                    r.emoji,
-                    r.count,
-                    if r.mine { " ✓" } else { "" }
-                );
-                if r.emoji == "👍" {
-                    p.append(&label, Action::React)
-                } else {
-                    p.text.push_str(&label);
-                }
-            }
-        }
         p
     }
 }
@@ -254,9 +242,9 @@ mod tests {
     #[test]
     fn plain_text_is_literal_and_markdown_offsets_apply_to_the_display() {
         let src = "🦀 **bold** and `code`";
-        let plain = Presentation::project(&Body::Text(src.into()), false, &[]);
+        let plain = Presentation::project(&Body::Text(src.into()), false);
         assert_eq!(plain.text, src);
-        let rich = Presentation::project(&Rich::markdown(src), false, &[]);
+        let rich = Presentation::project(&Rich::markdown(src), false);
         assert_eq!(rich.text, "🦀 bold and code");
         assert!(
             rich.spans
@@ -276,16 +264,8 @@ mod tests {
             }],
         );
         assert_eq!(body.summary(), "Spoiler");
-        assert!(
-            !Presentation::project(&body, false, &[])
-                .text
-                .contains("secret")
-        );
-        assert!(
-            Presentation::project(&body, true, &[])
-                .text
-                .contains("secret")
-        );
+        assert!(!Presentation::project(&body, false).text.contains("secret"));
+        assert!(Presentation::project(&body, true).text.contains("secret"));
     }
 
     #[test]
@@ -311,7 +291,7 @@ mod tests {
                 },
             ],
         );
-        let display = Presentation::project(&body, false, &[]);
+        let display = Presentation::project(&body, false);
         assert_eq!(display.text, "🦀 ▧ Reveal here");
         assert_eq!(display.actions.len(), 2);
         let (range, action) = &display.actions[1];

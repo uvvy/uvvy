@@ -13,7 +13,6 @@ use domain::{Conversation, Session};
 use panel::Panel;
 use query::{Fields, Query};
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "live")]
 pub use sources::FolderChange;
 use syna::a11y;
 
@@ -144,7 +143,6 @@ impl Hit {
         )
     }
 }
-#[cfg(feature = "live")]
 #[derive(Clone)]
 pub struct Lookup {
     pub generation: u64,
@@ -153,13 +151,11 @@ pub struct Lookup {
     pub text: String,
     pub cursor: String,
 }
-#[cfg(any(feature = "live", test))]
 #[derive(Default)]
 pub struct Page {
     pub hits: Vec<Hit>,
     pub next: String,
 }
-#[cfg(any(feature = "live", test))]
 pub type Reply = Result<Page, &'static str>;
 
 #[derive(Default)]
@@ -180,9 +176,7 @@ enum Mode {
     Label(String),
     Save,
     Manage,
-    #[cfg(feature = "live")]
     Create(Session, u64),
-    #[cfg(feature = "live")]
     Rename(Session, i32),
 }
 
@@ -224,7 +218,6 @@ impl Finder {
         self.reset = true;
         self.dirty = true;
     }
-    #[cfg(any(feature = "live", test))]
     pub fn forget(&mut self, s: Session) {
         self.sources.remove(&s);
         self.namespaces.remove(&s);
@@ -234,7 +227,6 @@ impl Finder {
         }
         self.invalidate();
     }
-    #[cfg(any(feature = "live", test))]
     pub fn receive(&mut self, session: Session, generation: u64, result: Reply) {
         if self.generation != generation {
             return;
@@ -340,6 +332,19 @@ impl Finder {
 }
 
 impl Inbox {
+    pub fn label_message(&mut self, key: String) {
+        self.show_search(Scope::Messages);
+        let value = self
+            .finder
+            .book
+            .labels
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        self.finder
+            .mode(&mut self.ui, Mode::Label(key), Some(&value));
+    }
+
     pub fn show_search(&mut self, scope: Scope) {
         if self.finder.open() {
             return;

@@ -107,7 +107,6 @@ impl Inbox {
             }
             Mode::Sources => {
                 for &session in self.accounts.store.streams.keys() {
-                    #[cfg(feature = "live")]
                     let description = if let Some(live) = &self.live {
                         let Some((description, _)) = live.search_source(session, f.scope) else {
                             continue;
@@ -116,8 +115,6 @@ impl Inbox {
                     } else {
                         "Local fixture · no network"
                     };
-                    #[cfg(not(feature = "live"))]
-                    let description = "Local fixture · no network";
                     if f.scope.needs_chat()
                         && self.flow.active.is_none_or(|id| id.session != session)
                     {
@@ -338,6 +335,7 @@ impl Inbox {
                 self.message_hit(q, chat, m, body, out);
             }
         }
+        #[cfg(any(test, feature = "fake"))]
         if !self.connected_mode() {
             self.fixture_directory(q, out);
         }
@@ -368,6 +366,7 @@ impl Inbox {
         }
     }
 
+    #[cfg(any(test, feature = "fake"))]
     fn fixture_directory(&self, q: &Query, out: &mut Vec<Hit>) {
         let scope = self.finder.scope;
         for &s in self.accounts.store.streams.keys() {

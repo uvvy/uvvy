@@ -1,62 +1,76 @@
 # Uvvy
 
-By default the desktop prototype combines 1,000 conversations from one Telegram
-and two Matrix fixture accounts. No credentials or live protocol libraries are required.
-Open a chat, search its history and send a fixture reply. Fixture activity stays
-local. No login, network connection or real message delivery is involved.
+Uvvy starts with Telegram and Matrix enabled. Running without arguments
+checks saved sessions and opens Accounts if none are available. Connecting
+to a service can update read receipts and deliver messages.
 
 ## Run
 
-For the connected Linux desktop, run the following command from this checkout.
-
-```sh
-just run
-```
-
-The first run downloads and builds dependencies. See
-[connected mode](#connected-mode-on-linux--experimental) for prerequisites
-and account setup. To use the fixture desktop instead, follow the steps below.
-
-### Fixture desktop
-
-Use Rust 2024 with a recent stable toolchain. This checkout expects its
-[sibling Syna checkout](../syna) at `../syna`, including the workspace's
-vendored macOS accessibility patch. Run from this directory.
-
-```sh
-cargo run --locked
-SYNA_DEV=1 cargo run --locked --features dev
-cargo run --locked -- --headless
-```
-
-The desktop uses Syna's winit and wgpu host. The last command writes
-`inbox.png` with the CPU renderer without opening a window. On Windows,
-set `$env:SYNA_DEV = "1"` before running the development build in PowerShell.
-
-## Connected mode on Linux · experimental
-
-The [account panel](ui/accounts.syna) and both [protocol adapters](src/live)
-are opt-in. The normal desktop, replay, headless and benchmark modes stay
-on fixtures even when the adapters are compiled in.
-
-The [Justfile](Justfile) uses Cargo with a recent Rust toolchain, the
-sibling Syna checkout, `just`, pkg-config and D-Bus development headers.
-Account storage requires an unlocked desktop Secret Service collection.
-The Telegram adapter uses [Grammers](https://docs.rs/grammers-client/0.12.0/grammers_client/)
-directly over MTProto. Its dependencies build from the Cargo lockfile.
+Use a current stable Rust toolchain, `just` and the [Syna workspace](../syna)
+in a sibling directory named `syna`, including its vendored macOS
+accessibility patch. On Ubuntu install `pkg-config`, `libdbus-1-dev`,
+`libfontconfig1-dev` and `libxkbcommon-dev`. Matrix builds bundled SQLite.
+On Linux, use an unlocked Secret Service collection.
 
 | Command | Purpose |
 |---|---|
-| `just run` | Build, restore saved accounts and open the inbox. |
-| `just build` | Build the same binary without opening a window. |
-| `just test` | Run all local tests, including the loopback server. |
-| `just clippy` | Check all targets with both adapters enabled. |
+| `just run` | Build and start the live release, loading optional application settings from `.env`. |
+| `just release` | Build the live release without opening a window. |
+| `just build` | Build the live debug binary. |
+| `just fake` | Start the offline fixture desktop. |
+| `just test` | Exercise both the default and all-feature builds with synthetic accounts and loopback services. |
+| `just clippy` | Lint both configurations. |
 
-Tests use an in-memory Matrix client on loopback, independent Rust
-Telegram clients without network requests and synthetic UI events. They avoid the desktop keyring.
-Live reads and writes await separate testing with dedicated accounts.
-Adding or restoring an account contacts its service. Sends, edits,
-deletions, read receipts and joining a room affect that account.
+### Fixture desktop
+
+The `fake` feature compiles the offline tools. The first argument must be
+`--fake-data` to select them. Even a build with `--all-features` starts
+live without arguments. A regular binary rejects fixture requests before
+opening any account. The old `live` feature and `--live` flag are retired.
+
+```sh
+cargo run --locked --features fake -- --fake-data
+SYNA_DEV=1 cargo run --locked --features dev,fake -- --fake-data
+cargo run --locked --features fake -- --fake-data --headless
+```
+
+The fixture desktop combines 1,000 conversations across three synthetic
+accounts. It skips keyring access, session restore and network connections.
+Headless mode writes `inbox.png` in the current directory. On Windows,
+set `$env:SYNA_DEV = "1"` in PowerShell before starting the development build.
+
+### Build Windows x64 on Linux
+
+Install `mingw-w64` and, for local execution, Wine. Run `just windows-setup`
+once per Rust toolchain to install the GNU Windows target.
+
+| Command | Output |
+|---|---|
+| `just windows` | Live `target/x86_64-pc-windows-gnu/release/uvvy.exe`. |
+| `just windows-fixture` | Separate debug executable with fixture support. |
+| `just windows-test` | Render a fresh headless inbox PNG and replay seed 48 under Wine. |
+| `just windows-fake` | Open the interactive offline desktop under Wine. |
+
+Wine recipes use a separate prefix in `target/wine-uvvy`. Both pass
+`--fake-data`. Running the debug executable by hand without that flag
+starts live. Validate credential persistence, graphics and sign-in on
+native Windows before distribution.
+
+### GitHub Actions
+
+The [desktop workflow](.github/workflows/desktop.yml) builds on manual
+dispatch or a `v*` tag. The artifacts contain a Linux x64 executable,
+a macOS Apple Silicon executable and a Windows x64 MSVC executable.
+Unix binaries are tarred to retain executable permissions. These are
+unsigned builds. The workflow never launches them or embeds Telegram
+credentials. Supply the Telegram application pair at runtime.
+
+CI checks out `metta-systems/syna` alongside Uvvy. Set the repository
+variable `SYNA_REF` to a compatible Syna commit for reproducible builds.
+Otherwise CI uses Syna’s default branch. For a private sibling repository,
+set `SYNA_READ_TOKEN` to a token with read access to that repository.
+
+## Accounts
 
 ### Telegram
 
@@ -91,7 +105,7 @@ Select a Matrix slot with the arrows and choose **Add / restore**.
 Enter your Matrix ID, for example `@alice:matrix.org`, or the server
 name or HTTPS homeserver URL. Choose a sign-in method supported by that
 server. **Password** stays in Uvvy. **Single sign-on** and **Browser**
-open the default browser via `xdg-open`. The latter uses OAuth dynamic
+open the system default browser. The latter uses OAuth dynamic
 registration and needs `UVVY_CLIENT_URI` set to the HTTPS application
 homepage. F10 accepts a recovery key. F11 requests verification from
 another trusted device using the three decimal codes.
@@ -101,7 +115,7 @@ another trusted device using the three decimal codes.
 Each `just run` checks all four slots in the background. Uvvy opens
 the combined inbox as accounts reconnect. If none can reconnect, the
 account picker opens. Use F9 to check a specific slot for errors.
-Keep the same Linux user, unlocked keyring and data directory across
+Keep the same OS user, unlocked credential store and data directory across
 runs. Telegram also needs its application ID and hash on each run.
 
 Closing the window or disconnecting keeps the login for next time.
@@ -117,9 +131,15 @@ that slot’s saved login. A connection error leaves it intact.
   An ambiguous send stays under review. Check refreshes the timeline
   without sending a second copy.
 
-Secret Service stores per-slot keys and Matrix session data. Each slot
-has its own private directory under `$XDG_DATA_HOME/uvvy/sessions`
-(default `~/.local/share/uvvy/sessions`). Uvvy’s Telegram adapter uses
+Each slot has a private directory under the platform’s local application
+data directory. Linux uses `$XDG_DATA_HOME/uvvy/sessions` (normally
+`~/.local/share/uvvy/sessions`), macOS uses
+`~/Library/Application Support/uvvy/sessions` and Windows uses
+`%LOCALAPPDATA%\uvvy\sessions`. Linux Secret Service and macOS Keychain
+store per-slot keys and Matrix session data. Windows Credential Manager
+holds the slot key and folder identifier. Variable-length Matrix login
+data lives in an authenticated, encrypted file under that folder.
+Uvvy’s Telegram adapter uses
 redb with encrypted records for authorization, peers, update cursors,
 the inbox and up to 200 recent loaded messages per chat. Older history
 requires a network connection. Signing out clears that slot’s key and
@@ -243,12 +263,25 @@ styles, links and spoilers directly. Select a message in history first.
 | Click an underlined link | Copy its destination. Uvvy does not open it automatically. |
 | Click Reveal or Ctrl+Shift+S | Show or hide spoilers on this message. |
 | Click an answer or Alt+1 through Alt+9 | Vote on an open poll. The account’s service confirms the result. |
-| Ctrl+Shift+R | Toggle a 👍 reaction. |
+| Right-click a message, press the Menu key or Shift+F10 in history | Open grouped commands. Use the arrows and Enter to choose, Esc to dismiss. |
+| Click a quoted message | Jump to its original in loaded history. |
+| Click a reaction or choose one in the menu | Add or remove that emoji. Ctrl+Shift+R toggles 👍. |
 | Click a photo or Ctrl+O | Open the selected image in the viewer. Use left and right arrows to browse, Esc to cancel or close. |
 | Ctrl+Shift+F | Pick a writable conversation on the same account. Repeat the shortcut there to confirm or press Esc to cancel. |
 
-Telegram forwards the original message through the service. Matrix sends a text copy with the sender’s
-name.
+The [message menu](ui/message-menu.syna) follows the clicked message or
+individual album photo. Actions depend on the message, account and room.
+You can reply, select or copy text, copy an available message link, change
+personal labels, open media and toggle spoilers. In connected mode you can
+edit your own plain text or request deletion with confirmation.
+
+**Forward** opens recent and favorite recipients and a searchable **Choose
+chat…** option. Shortcuts include writable chats from this account. Uvvy
+recognizes Matrix favorites, a Favorites folder and the personal chat label
+`favorite`. Recent visits last for the current run. Check the destination
+and click **Forward here** or press Ctrl+Shift+F to confirm. Esc cancels.
+Telegram forwards the original through the service. Matrix sends a text
+copy with the sender’s name.
 
 Photos appear as their cards enter the viewport. Telegram groups adjacent
 photos from the same album into a grid. Each tile has its own caption,
@@ -271,7 +304,7 @@ Desktop sessions are ephemeral by default. To test restart, launch twice
 with the same private file, closing the window normally in between.
 
 ```sh
-UVVY_FIXTURE_STATE="$PWD/target/fixture-state.json" cargo run --locked
+UVVY_FIXTURE_STATE="$PWD/target/fixture-state.json" just fake
 ```
 
 This opt-in JSON file stores **plain text**, including fixture messages,
@@ -305,8 +338,8 @@ owner updates the cards and search results.
 ## Replay and measure
 
 ```sh
-cargo run --locked -- --headless --replay mixed-inbox --seed 48
-cargo run --locked --release -- --bench-cache --messages 10000 --seed 48
+cargo run --locked --features fake -- --fake-data --headless --replay mixed-inbox --seed 48
+cargo run --locked --release --features fake -- --fake-data --bench-cache --messages 10000 --seed 48
 ```
 
 Replay compares incremental account state with a fresh reduction after
@@ -331,7 +364,7 @@ and check the new rows. All five files are checked before applying a batch. A sy
 view active and prints a diagnostic. The regular build uses generated
 descriptions without development watchers.
 
-Rebuild after editing the [search panel](ui/search.syna),
+Rebuild after editing the [message menu](ui/message-menu.syna), [search panel](ui/search.syna),
 [result card](ui/search-hit.syna), [gallery](ui/gallery.syna),
 [account panel](ui/accounts.syna), [folder rail](ui/folders.syna) or
 [empty pane](ui/empty.syna).
@@ -344,7 +377,7 @@ and drafts add 22. [Syna paint layers](src/art.rs) draw the original
 wallpaper and toolbar icons.
 
 Text bubbles fit their content up to 430 pixels. Message height depends on
-wrapped text, a quote and the [reserved media grid](src/inline.rs). Keep
+wrapped text, the quote preview, wrapping reaction chips and the [reserved media grid](src/inline.rs). Keep
 bubble insets in sync with [timeline measurement](src/timeline.rs) and
 [selection geometry](src/card_actions.rs). Preserve the composer’s
 `entryLine/editor/well/input` slot when changing its layout. The native

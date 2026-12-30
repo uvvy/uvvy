@@ -58,7 +58,7 @@ impl Card {
             let color = match action {
                 Action::Vote(_) if self.body[range.clone()].starts_with('●') => 0xb8edcfff,
                 Action::Vote(_) => 0xd6edffff,
-                Action::Reveal | Action::React => 0xd6edffff,
+                Action::Reveal | Action::React(_) => 0xd6edffff,
                 _ => continue,
             };
             for mut rect in shape.selection(Caret::at(range.start), Caret::at(range.end)) {
@@ -194,6 +194,26 @@ impl timeline::Timeline {
         None
     }
 
+    pub fn selection_range(&self, key: u64) -> Option<std::ops::Range<usize>> {
+        let s = self
+            .selection
+            .as_ref()
+            .filter(|s| s.key == key && s.focus.byte != s.anchor.byte)?;
+        let (a, b) = (s.anchor.byte, s.focus.byte);
+        Some(a.min(b)..a.max(b))
+    }
+
+    pub fn highlight(&mut self, key: u64, range: std::ops::Range<usize>) {
+        self.selection = Some(Selection {
+            key,
+            anchor: Caret::at(range.start),
+            focus: Caret::at(range.end),
+            dragging: false,
+            action: None,
+        });
+        self.dirty = true;
+    }
+
     pub fn copy_message(&self, clipboard: &mut dyn syna::edit::Clipboard) {
         let Some(card) = self
             .items
@@ -202,15 +222,13 @@ impl timeline::Timeline {
         else {
             return;
         };
-        let text = if let Some(s) = self
-            .selection
-            .as_ref()
-            .filter(|s| s.key == card.key && s.focus.byte != s.anchor.byte)
-        {
-            let (a, b) = (s.anchor.byte, s.focus.byte);
-            &card.body[a.min(b)..a.max(b)]
+        if card.protected {
+            return;
+        }
+        let text = if let Some(range) = self.selection_range(card.key) {
+            &card.body[range]
         } else {
-            &card.body
+            &card.copy_text()
         };
         clipboard.write(text);
     }
@@ -232,7 +250,7 @@ impl Inbox {
         let Some(msg) = room.messages.get_mut(&id) else {
             return;
         };
-        if matches!(action, Action::Vote(_) | Action::React)
+        if matches!(action, Action::Vote(_) | Action::React(_))
             && room.access != domain::Access::Member
         {
             return;
@@ -251,9 +269,8 @@ impl Inbox {
                 }
             }
             Action::Link(_) => return,
-            Action::React => {
-                let mine = msg.reactions.iter().any(|r| r.mine && r.emoji == "👍");
-                #[cfg(feature = "live")]
+            Action::React(emoji) => {
+                let mine = msg.reactions.iter().any(|r| r.mine && r.emoji == emoji);
                 if let Some(live) = &mut self.live {
                     live.command(
                         target.session,
@@ -261,11 +278,12 @@ impl Inbox {
                             room: target.local,
                             id,
                             remove: mine,
+                            emoji,
                         },
                     );
                     return;
                 }
-                if let Some(r) = msg.reactions.iter_mut().find(|r| r.emoji == "👍") {
+                if let Some(r) = msg.reactions.iter_mut().find(|r| r.emoji == emoji) {
                     r.mine = !mine;
                     r.count = if mine {
                         r.count.saturating_sub(1)
@@ -275,7 +293,8 @@ impl Inbox {
                     msg.reactions.retain(|r| r.count > 0);
                 } else {
                     msg.reactions.push(Reaction {
-                        emoji: "👍".into(),
+                        emoji,
+                        peers: vec![],
                         count: 1,
                         mine: true,
                     });
@@ -288,7 +307,6 @@ impl Inbox {
                 let Some(answers) = poll.select(i) else {
                     return;
                 };
-                #[cfg(feature = "live")]
                 if let Some(live) = &mut self.live {
                     live.command(
                         target.session,
@@ -313,6 +331,14 @@ impl Inbox {
         }
         self.refresh_thread();
     }
+}
+
+pub fn can_forward(target: Conversation, message: &domain::Message) -> bool {
+    !message.protected
+        && (matches!(message.body, domain::Body::Text(_))
+            || matches!(&message.body,domain::Body::Formatted(r) if !r.hidden())
+            || (target.session.account.adapter == "telegram"
+                && matches!(message.body, domain::Body::Media(_))))
 }
 
 pub struct Forward {
@@ -346,7 +372,6 @@ impl Inbox {
             {
                 return;
             }
-            #[cfg(feature = "live")]
             if target.session.account.adapter == "telegram"
                 && let Some(live) = &mut self.live
             {
@@ -391,11 +416,7 @@ impl Inbox {
         else {
             return;
         };
-        if !matches!(message.body, domain::Body::Text(_))
-            && !matches!(&message.body,domain::Body::Formatted(r) if !r.hidden())
-            && !(target.session.account.adapter == "telegram"
-                && matches!(message.body, domain::Body::Media(_)))
-        {
+        if !can_forward(target, message) {
             return;
         }
         self.forward = Some(Forward {

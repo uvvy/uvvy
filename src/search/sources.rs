@@ -1,6 +1,5 @@
 use super::*;
 
-#[cfg(feature = "live")]
 #[derive(Clone)]
 pub enum FolderChange {
     Create(u64, String),
@@ -11,7 +10,6 @@ pub enum FolderChange {
 
 impl Inbox {
     pub(crate) fn lookup(&mut self, session: Session) {
-        #[cfg(feature = "live")]
         if let Some(live) = &self.live
             && live.search_source(session, self.finder.scope).is_none()
         {
@@ -24,7 +22,6 @@ impl Inbox {
         }
         s.pending = true;
         s.error = None;
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             let req = Lookup {
                 generation: f.generation,
@@ -51,15 +48,10 @@ impl Inbox {
         } else {
             s.pending = false;
         }
-        #[cfg(not(feature = "live"))]
-        {
-            s.pending = false;
-        }
         f.mode(&mut self.ui, Mode::Results, None);
     }
 
     pub(super) fn management(&self, rows: &mut Vec<Hit>) {
-        #[cfg(feature = "live")]
         if let Some(live) = &self.live {
             if let Some(id) = self.flow.active
                 && live.search_source(id.session, Folders).is_some()
@@ -103,7 +95,6 @@ impl Inbox {
     }
 
     pub(super) fn native_action(&mut self, _action: &str) {
-        #[cfg(feature = "live")]
         {
             let f = &mut self.finder;
             if _action == "create"
@@ -125,7 +116,6 @@ impl Inbox {
         }
     }
 
-    #[cfg(feature = "live")]
     pub(super) fn folder_change(&mut self, s: Session, op: FolderChange) {
         let f = &mut self.finder;
         f.mode(&mut self.ui, Mode::Results, None);

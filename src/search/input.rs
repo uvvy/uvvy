@@ -3,12 +3,10 @@ use syna::edit::Edit;
 
 impl Finder {
     pub fn editing(&self) -> bool {
-        match self.mode {
-            Mode::Save | Mode::Label(_) => true,
-            #[cfg(feature = "live")]
-            Mode::Create(..) | Mode::Rename(..) => true,
-            _ => false,
-        }
+        matches!(
+            self.mode,
+            Mode::Save | Mode::Label(_) | Mode::Create(..) | Mode::Rename(..)
+        )
     }
 
     pub(super) fn mode(&mut self, ui: &mut Ui, mode: Mode, value: Option<&str>) {
@@ -161,7 +159,6 @@ impl Inbox {
             {
                 self.select_message(id, msg);
             } else {
-                #[cfg(feature = "live")]
                 if let Some(live) = &mut self.live
                     && live.command(id.session, live::Request::Around(id.local, msg))
                 {
@@ -208,12 +205,10 @@ impl Inbox {
                 f.book.saved.retain(|(name, _, _)| name != &value);
                 f.book.saved.push((value, f.scope, f.query.clone()));
             }
-            #[cfg(feature = "live")]
             Mode::Create(s, room) => {
                 let (s, room) = (*s, *room);
                 return self.folder_change(s, FolderChange::Create(room, value));
             }
-            #[cfg(feature = "live")]
             Mode::Rename(s, id) => {
                 let (s, id) = (*s, *id);
                 return self.folder_change(s, FolderChange::Rename(id, value));

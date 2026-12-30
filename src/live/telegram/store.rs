@@ -1,4 +1,4 @@
-//! One transactional database per Telegram slot. The key stays in Secret Service.
+//! One transactional database per Telegram slot. The key stays in the system credential store.
 //! Lookups use opaque keys and bind each encrypted value to its record name.
 use chacha20poly1305::{
     XChaCha20Poly1305, XNonce,

@@ -5,6 +5,33 @@ use crate::{
 };
 use grammers_client::media::Media;
 
+pub(super) fn reactions(message: &Message, emoji: String, remove: bool) -> InputReactions {
+    let mut list = message
+        .reactions
+        .iter()
+        .filter(|r| r.mine && r.emoji != emoji)
+        .map(|r| {
+            e::Reaction::Emoji(t::ReactionEmoji {
+                emoticon: if r.emoji == "❤️" {
+                    "❤".into()
+                } else {
+                    r.emoji.clone()
+                },
+            })
+        })
+        .collect::<Vec<_>>();
+    if !remove {
+        // Telegram uses the unqualified heart as its native identifier.
+        let emoticon = if emoji == "❤️" {
+            "❤".to_owned()
+        } else {
+            emoji
+        };
+        list.push(e::Reaction::Emoji(t::ReactionEmoji { emoticon }));
+    }
+    list.into()
+}
+
 fn formatted(text: &str, entities: &[e::MessageEntity], label: &str) -> Body {
     let mut value = label.to_owned();
     if !label.is_empty() && !text.is_empty() {
@@ -95,15 +122,23 @@ pub(super) fn project(m: &Native) -> Message {
     message.sender = if message.own {
         "You".into()
     } else {
-        m.sender()
-            .and_then(Peer::name)
-            .or_else(|| m.peer().and_then(Peer::name))
-            .unwrap_or("Telegram")
-            .into()
+        match m.sender().or_else(|| m.peer()) {
+            Some(Peer::User(user)) if !user.full_name().is_empty() => user.full_name(),
+            peer => peer.and_then(Peer::name).unwrap_or("Telegram").into(),
+        }
     };
     message.reply_to = m.reply_to_message_id().map(|n| n as u64);
     if let Some(e::MessageReplyHeader::Header(h)) = m.reply_header() {
-        message.thread_root = h.reply_to_top_id.or(h.reply_to_msg_id).map(|n| n as u64);
+        if h.reply_to_peer_id.is_some() {
+            // A foreign message ID must never resolve to a local message.
+            message.reply_to = None;
+        } else {
+            message.thread_root = h.reply_to_top_id.or(h.reply_to_msg_id).map(|n| n as u64);
+            if let Some(text) = &h.quote_text {
+                let quoted = formatted(text, h.quote_entities.as_deref().unwrap_or_default(), "");
+                message.quote_text = Some(crate::rich::excerpt(quoted.summary(), 120));
+            }
+        }
     }
     message.album = m.grouped_id().unwrap_or_default();
     let e::Message::Message(raw) = &m.raw else {
@@ -114,6 +149,7 @@ pub(super) fn project(m: &Native) -> Message {
         };
         return message;
     };
+    message.protected = raw.noforwards;
     if let Some(e::MessageReactions::Reactions(info)) = &raw.reactions
         && !info.reactions_as_tags
     {
@@ -126,9 +162,29 @@ pub(super) fn project(m: &Native) -> Message {
                     return None;
                 };
                 Some(Reaction {
-                    emoji: emoji.emoticon.clone(),
+                    emoji: if emoji.emoticon == "❤" {
+                        "❤️".into()
+                    } else {
+                        emoji.emoticon.clone()
+                    },
                     count: r.count.max(0) as usize,
                     mine: r.chosen_order.is_some(),
+                    peers: info
+                        .recent_reactions
+                        .iter()
+                        .flatten()
+                        .filter_map(|entry| {
+                            let e::MessagePeerReaction::Reaction(peer) = entry;
+                            let e::Reaction::Emoji(other) = &peer.reaction else {
+                                return None;
+                            };
+                            let e::Peer::User(user) = &peer.peer_id else {
+                                return None;
+                            };
+                            (other.emoticon == emoji.emoticon).then_some(user.user_id as u64)
+                        })
+                        .take(3)
+                        .collect(),
                 })
             })
             .collect();
@@ -233,4 +289,20 @@ fn utf16_offsets_skip_broken_surrogates_in_captions() {
     };
     assert_eq!(r.spans.len(), 1);
     assert_eq!(&r.text[r.spans[0].range.clone()], "ив");
+}
+
+#[test]
+fn undo_one_reaction_keeps_other_chosen_emoji() {
+    let mut m = Message::text(8, "Hi");
+    m.reactions = ["👍", "❤️", "🔥"]
+        .into_iter()
+        .map(|emoji| Reaction {
+            emoji: emoji.into(),
+            mine: emoji != "🔥",
+            count: 1,
+            peers: vec![],
+        })
+        .collect();
+    let result: Vec<e::Reaction> = reactions(&m, "👍".into(), true).into();
+    assert!(matches!(result.as_slice(),[e::Reaction::Emoji(e)] if e.emoticon=="❤"));
 }

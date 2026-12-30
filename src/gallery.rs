@@ -12,7 +12,6 @@ pub struct Gallery {
     pub generation: u64,
     pub pixels: Option<Bitmap>,
     pub status: String,
-    #[cfg(feature = "live")]
     stop: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
@@ -39,7 +38,6 @@ impl Gallery {
             current: None,
             status: String::new(),
             pixels: None,
-            #[cfg(feature = "live")]
             stop: None,
         }
     }
@@ -89,7 +87,6 @@ impl Gallery {
         self.generation += 1;
         self.pixels = None;
         self.status.clear();
-        #[cfg(feature = "live")]
         {
             self.stop = None;
         }
@@ -100,7 +97,7 @@ impl Gallery {
         ui: &mut Ui,
         frame: &mut Frame,
         size: Size,
-        accounts: &fixtures::Accounts,
+        accounts: &domain::Accounts,
     ) {
         let Some(((_, key), room, msg)) = self.current.and_then(|id| {
             let room = accounts.store.room(id.0)?;
@@ -156,7 +153,6 @@ impl Inbox {
         }
         self.gallery.close();
         self.gallery.current = Some((target, id));
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             self.gallery.pixels = self.timeline.previews.images.get(&id).cloned();
             let (stop, cancel) = tokio::sync::oneshot::channel();
@@ -175,13 +171,16 @@ impl Inbox {
                 "Account offline"
             }
             .into();
-            return;
-        }
-        self.gallery.pixels = if id == 92 {
-            Some(self.timeline.route.clone())
         } else {
-            self.timeline.photo.bitmap(&self.ui.world).cloned()
-        };
+            #[cfg(any(test, feature = "fake"))]
+            {
+                self.gallery.pixels = if id == 92 {
+                    Some(self.timeline.route.clone())
+                } else {
+                    self.timeline.photo.bitmap(&self.ui.world).cloned()
+                };
+            }
+        }
     }
 
     fn step_photo(&mut self, forward: bool) {
@@ -265,6 +264,7 @@ impl Inbox {
 }
 
 // A second, distinct offline album item for the trail fixture.
+#[cfg(any(test, feature = "fake"))]
 pub fn fixture_route() -> Bitmap {
     let mut pixels = vec![];
     for y in 0..128 {

@@ -1,0 +1,36 @@
+column align="stretch" top=6 bottom=6 left=6 right=6 {
+    if menu.quick {
+        grid key="quick" columns=1 rows=[40] flex.shrink=0 {
+            row key="choices" align="stretch" gap=2 {
+                for reaction in menu.reactions key=reaction.id {
+                    chip text=reaction.icon round=true style.font-size=21 style.color="#18344c" style.background=(reaction.hot ? "#d3ebff" : (reaction.mine ? "#e1f4ff" : "#ffffff")) flex.weight=1
+                }
+            }
+        }
+    }
+    for item in menu.actions key=item.id {
+        grid columns=1 rows=[item.height] flex.shrink=0 {
+            column key="row" align="stretch" {
+                if item.line {
+                    grid key="divider" columns=1 rows=[7] flex.shrink=0 {
+                        column key="rule" top=3 bottom=3 align="stretch" {
+                            chip key="line" text=" " style.background="#e3e9ee" flex.weight=1
+                        }
+                    }
+                }
+                grid key="button" columns=1 rows=1 flex.weight=1 {
+                    chip key="hover" text=" " style.background=(item.hot ? "#eaf3fb" : "#ffffff")
+                    grid key="label" columns=[42,1fr,22] rows=1 {
+                        symbol key="icon" text=item.icon style.color=(item.destructive ? "#db4848" : "#748a9a")
+                        row key="title" grid.column=1 align="center" {
+                            caption key="name" text=item.title style.color=(item.destructive ? "#d43d3d" : "#152c3e") style.font-size=14 flex.weight=1
+                        }
+                        if item.more {
+                            symbol key="more" grid.column=2 text="Chevron" style.color="#8096a7"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

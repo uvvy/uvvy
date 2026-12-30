@@ -1,9 +1,12 @@
 //! Offline session driver. Only the fixture profile stores synthetic history.
 use super::*;
+#[cfg(any(test, feature = "fake"))]
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "fake"))]
 use workflow::{CachedRoom, Reading};
 
 impl Inbox {
+    #[cfg(any(test, feature = "fake"))]
     pub fn destination(&self) -> Option<u64> {
         if self.flow.focus != Focus::Inbox {
             self.flow
@@ -27,18 +30,20 @@ impl Inbox {
             }
             fwd.to = Some(target);
         }
+        self.menu.remember(target);
         if self.flow.active != Some(target) {
             self.timeline.reset(&mut self.ui);
         }
         self.flow.active = Some(target);
         self.flow.focus = Focus::History;
         self.resize(self.size);
+        #[cfg(any(test, feature = "fake"))]
         let connected = self.connected_mode();
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             live.command(target.session, live::Request::Open(target.local));
         }
         let room = self.accounts.store.room_mut(target).unwrap();
+        #[cfg(any(test, feature = "fake"))]
         if !connected && room.access != domain::Access::Invited && !room.messages.contains_key(&75)
         {
             for message in fixtures::history(75, 100) {
@@ -94,15 +99,19 @@ impl Inbox {
 
     pub fn load_older(&mut self) {
         let Some(id) = self.flow.active else { return };
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             if live.more.get(&id) == Some(&true)
                 && live.command(id.session, live::Request::Older(id.local))
             {
                 live.more.insert(id, false);
             }
-            return;
+        } else {
+            #[cfg(any(test, feature = "fake"))]
+            self.fixture_page(id);
         }
+    }
+    #[cfg(any(test, feature = "fake"))]
+    fn fixture_page(&mut self, id: Conversation) {
         let room = self.accounts.store.room(id).unwrap();
         if room.access == domain::Access::Invited || room.page_generation != 0 {
             return;
@@ -127,7 +136,6 @@ impl Inbox {
         let state = self.flow.rooms.get_mut(&id).unwrap();
         state.newer = 0;
         state.unread = None;
-        #[cfg(feature = "live")]
         if let Some(live) = &mut self.live {
             live.command(id.session, live::Request::Read(id.local));
         }
@@ -159,7 +167,6 @@ impl Inbox {
         if self.accounts.store.room(id).unwrap().access != domain::Access::Member {
             return;
         }
-        #[cfg(feature = "live")]
         if self.save_live_edit(id) {
             return;
         }
@@ -174,7 +181,6 @@ impl Inbox {
     }
 
     pub fn action(&mut self) {
-        #[cfg(feature = "live")]
         if self.live_action() {
             return;
         }
@@ -221,6 +227,7 @@ impl Inbox {
 
     // One scheduled step per active conversation. Recording the receipt and
     // projecting the acknowledgment are distinct steps for disconnect tests.
+    #[cfg(any(test, feature = "fake"))]
     pub fn advance(&mut self) {
         let mut packets = Vec::new();
         for (&id, state) in &mut self.flow.rooms {
@@ -280,12 +287,16 @@ impl Inbox {
         self.refresh_thread();
     }
 
-    pub fn schedule(&mut self, host: &mut HostContext<'_>) {
-        #[cfg(feature = "live")]
+    pub fn schedule(&mut self, _host: &mut HostContext<'_>) {
         if self.live.is_some() {
             self.flush_live();
-            return;
+        } else {
+            #[cfg(any(test, feature = "fake"))]
+            self.schedule_fixture(_host);
         }
+    }
+    #[cfg(any(test, feature = "fake"))]
+    fn schedule_fixture(&mut self, host: &mut HostContext<'_>) {
         if self.next_tick.is_some_and(|time| time <= host.now) {
             self.next_tick = None;
             self.advance();
@@ -306,6 +317,7 @@ impl Inbox {
     }
 }
 
+#[cfg(any(test, feature = "fake"))]
 #[derive(Serialize, Deserialize)]
 struct Profile {
     version: u32,
@@ -317,6 +329,7 @@ struct Profile {
     offline: BTreeSet<String>,
 }
 
+#[cfg(any(test, feature = "fake"))]
 fn address(id: Conversation) -> String {
     let session = id.session;
     format!(
@@ -325,7 +338,9 @@ fn address(id: Conversation) -> String {
     )
 }
 
+#[cfg(any(test, feature = "fake"))]
 impl Inbox {
+    #[cfg(feature = "fake")]
     pub fn restore_profile(&mut self) -> Result<(), String> {
         self.state_path = std::env::var_os("UVVY_FIXTURE_STATE").map(Into::into);
         self.resize(DESKTOP);

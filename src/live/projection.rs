@@ -42,6 +42,7 @@ impl Inbox {
             .filter(|(target, _)| self.flow.active == Some(*target) && target.session == session);
         match event {
             Notice::Photo(PhotoTarget::Avatar { room, serial }, result) => {
+                self.timeline.dirty = true;
                 live.avatars.finish(
                     Conversation {
                         session,

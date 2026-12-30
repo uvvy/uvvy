@@ -726,14 +726,14 @@ fn poll_closing_during_vote_and_failed_reaction_keep_server_state() {
     let card = &app.timeline.items[0];
     assert!(card.body.contains("Poll closed"));
     assert!(!card.body.contains('●'));
-    app.card_action(Action::React);
+    app.card_action(Action::React("👍".into()));
     assert!(matches!(
         rx.try_recv(),
         Ok(Request::React {
             room: 7,
             id: 42,
-            remove: false
-        })
+            remove: false, emoji
+        }) if emoji == "👍"
     ));
     app.notice(session, Notice::Status("Reaction failed"));
     assert!(!app.timeline.items[0].body.contains("👍"));
@@ -964,5 +964,86 @@ fn visible_avatars_follow_their_own_session_and_reject_replaced_photos() {
     assert_eq!(
         next.cancel.try_recv(),
         Err(oneshot::error::TryRecvError::Closed)
+    );
+}
+
+#[test]
+fn message_menu_scopes_links_and_waits_for_delete_confirmation() {
+    use host::{MemoryClipboard, Window};
+    use syna::{a11y, edit::Clipboard};
+    let mut app = app();
+    let (session, mut rx) = attach(&mut app, 0, 1);
+    app.notice(session, Notice::Ready(None));
+    let Notice::Rooms(mut rooms) = listing(1) else {
+        unreachable!()
+    };
+    rooms[0].meta.handle = "@example".into();
+    rooms[0].meta.flags = "group".into();
+    app.notice(session, Notice::Rooms(rooms));
+    app.open(1);
+    let mut msg = Message::text(42, "My message");
+    msg.native = "42".into();
+    msg.own = true;
+    app.notice(
+        session,
+        Notice::History {
+            local: 7,
+            messages: vec![msg],
+            more: false,
+        },
+    );
+    let mut window = Window::new(app, || {});
+    let mut clipboard = MemoryClipboard::default();
+    window.event(
+        Event::Viewport(host::Viewport {
+            size: DESKTOP,
+            scale: 1.,
+        }),
+        Duration::ZERO,
+        &mut clipboard,
+    );
+    window.frame(Duration::ZERO, &mut clipboard);
+    while rx.try_recv().is_ok() {}
+    for label in ["Copy message link", "Delete…"] {
+        window.event(
+            Event::Key {
+                key: Key::Named(NamedKey::ContextMenu),
+                pressed: true,
+                repeat: false,
+                text: None,
+                modifiers: Default::default(),
+            },
+            Duration::ZERO,
+            &mut clipboard,
+        );
+        window.frame(Duration::ZERO, &mut clipboard);
+        assert!(window.app.menu.buttons().any(|(_, s)| s == "Edit"));
+        let owner = window
+            .app
+            .menu
+            .buttons()
+            .find(|(_, s)| *s == label)
+            .unwrap()
+            .0;
+        window.event(
+            Event::Access(a11y::Request {
+                owner,
+                target: a11y::ROOT,
+                action: a11y::Action::Click,
+                data: None,
+            }),
+            Duration::ZERO,
+            &mut clipboard,
+        );
+    }
+    assert_eq!(clipboard.read().unwrap(), "https://t.me/example/42");
+    let live = window.app.live.as_ref().unwrap();
+    assert!(live.open);
+    assert!(matches!(
+        live.panel.confirm,
+        Some(Request::Delete { room: 7, id: 42 })
+    ));
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|r| matches!(r, Request::Delete { .. }))
     );
 }

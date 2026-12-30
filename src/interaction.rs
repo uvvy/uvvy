@@ -188,6 +188,8 @@ impl Inbox {
                 "jump",
                 if search {
                     "Next result"
+                } else if self.forward.is_some() {
+                    "Confirm forward here"
                 } else {
                     "Jump to latest"
                 },
@@ -221,7 +223,6 @@ impl Inbox {
                 self.list.apply(ListAction::First);
             }
             "inbox" => {
-                #[cfg(feature = "live")]
                 if let Some(live) = &mut self.live {
                     live.open = true;
                     return;
@@ -242,6 +243,7 @@ impl Inbox {
             "info" => self.load_older(),
             "search" => self.find(),
             "jump" if self.flow.search.is_some() => self.find_next(false),
+            "jump" if self.forward.is_some() => self.forward_action(),
             "jump" => self.latest(),
             "emoji" => self.show_search(search::Scope::Emoji),
             "send" => self.submit(),
@@ -265,6 +267,29 @@ impl Inbox {
     }
 
     fn pointer(&mut self, p: [f32; 2], down: bool, host: &mut HostContext<'_>) {
+        if down {
+            self.inline_press = None;
+        }
+        if p[1] >= timeline::TOP
+            && p[1] < self.size.height - timeline::BAR
+            && let Some((id, action, _)) = self
+                .inline_buttons()
+                .into_iter()
+                .find(|(id, _, _)| message_menu::contains(&self.ui, *id, p))
+        {
+            if down {
+                self.selecting = false;
+                self.pressed = None;
+                self.inline_press = Some((id, action));
+            } else if self.inline_press.take() == Some((id, action.clone())) {
+                self.activate_inline(action);
+            }
+            self.timeline.end_drag();
+            return;
+        }
+        if !down && self.inline_press.take().is_some() {
+            return;
+        }
         let hit = self.hit(p);
         self.timeline.copied_link = false;
         if down {
@@ -391,7 +416,7 @@ impl Inbox {
                 }
                 "r" if self.flow.focus == Focus::History && mods.shift => {
                     if !repeat {
-                        self.card_action(rich::Action::React);
+                        self.card_action(rich::Action::React("👍".into()));
                     }
                     return;
                 }
@@ -424,10 +449,12 @@ impl Inbox {
             && mods == Modifiers::default()
         {
             match named {
+                #[cfg(any(test, feature = "fake"))]
                 F2 | F3 | F4 => {
                     self.simulate(named);
                     return;
                 }
+                #[cfg(any(test, feature = "fake"))]
                 F7 | F8 => {
                     if let Some(id) = self.flow.active {
                         let state = self.flow.rooms.get_mut(&id).unwrap();
@@ -527,11 +554,10 @@ impl Inbox {
     }
 
     pub fn interact(&mut self, event: Event, host: &mut HostContext<'_>) {
-        if self.gallery_input(&event) {
+        if self.menu_input(&event, host) || self.gallery_input(&event) {
             host.request_redraw();
             return;
         }
-        #[cfg(feature = "live")]
         if (!self.finder.open()
             || self.live.as_ref().is_some_and(|l| l.open)
             || matches!(event, Event::Closing | Event::CloseRequested))
@@ -555,6 +581,17 @@ impl Inbox {
             return;
         }
         match event {
+            Event::Key {
+                key: Key::Named(key),
+                modifiers,
+                pressed: true,
+                repeat: false,
+                ..
+            } if self.flow.focus == Focus::History
+                && (key == NamedKey::ContextMenu || (key == NamedKey::F10 && modifiers.shift)) =>
+            {
+                self.context_selected()
+            }
             Event::Viewport(v) => {
                 self.resize(v.size);
                 if !self.left_visible() && self.flow.focus == Focus::Inbox {
@@ -586,6 +623,7 @@ impl Inbox {
             } => {
                 self.cursor = position;
                 match change {
+                    PointerChange::Down(PointerButton::Secondary) => self.context_at(position),
                     PointerChange::Down(PointerButton::Primary) => {
                         self.pointer(position, true, host)
                     }
@@ -612,6 +650,7 @@ impl Inbox {
                         );
                     }
                     PointerChange::Cancel => {
+                        self.inline_press = None;
                         self.timeline.selection = None;
                         self.timeline.dirty = true;
                         self.selecting = false;
@@ -637,12 +676,15 @@ impl Inbox {
                 }
             }
             Event::Access(request) => self.access(request, host),
-            Event::CloseRequested => {
+            Event::CloseRequested =>
+            {
+                #[cfg(any(test, feature = "fake"))]
                 if let Err(error) = self.save_profile() {
                     eprintln!("Could not save fixture state: {error}");
                 }
             }
             Event::Focus(active) => {
+                self.inline_press = None;
                 self.selecting = false;
                 self.pressed = None;
                 self.list
@@ -657,7 +699,6 @@ impl Inbox {
     }
 
     pub fn provide(&self, window: &mut a11y::Window) {
-        #[cfg(feature = "live")]
         if let Some(live) = &self.live
             && live.open
         {
@@ -666,6 +707,9 @@ impl Inbox {
         }
         if self.gallery.current.is_some() {
             self.gallery.provide(&self.ui, window);
+            return;
+        }
+        if self.menu.provide(&self.ui, window) {
             return;
         }
         if self.finder.open() {
@@ -694,14 +738,28 @@ impl Inbox {
             let source = self.chats[&self.accounts.rows[&id]].source();
             let state = timeline.list.semantics(|key| {
                 let c = timeline.items.iter().find(|c| c.key == key).unwrap();
-                format!("{}, {}, {}, {}", c.author, c.detail, c.reply, c.body)
+                format!(
+                    "{}, {}, {}, {}",
+                    c.author,
+                    c.detail,
+                    c.reply
+                        .as_ref()
+                        .map(|q| format!("Reply to {}, {}", q.author, q.excerpt))
+                        .unwrap_or_default(),
+                    c.copy_text()
+                )
             });
             trees.push(
                 timeline
                     .list
                     .accessibility(&self.ui, state, &source, "Message", "messages", None),
             );
-            for (entity, _, description) in timeline.media_buttons() {
+            for (entity, _, description) in self
+                .inline_buttons()
+                .into_iter()
+                .map(|(e, _, label)| (e, 0, label))
+                .chain(timeline.media_buttons())
+            {
                 trees.push(self.ui.accessible_button(entity, description, None));
             }
             if (self.writable() || self.flow.search.is_some())
@@ -747,6 +805,15 @@ impl Inbox {
     }
 
     fn access(&mut self, request: a11y::Request, host: &mut HostContext<'_>) {
+        if request.action == a11y::Action::Click
+            && let Some((_, action, _)) = self
+                .inline_buttons()
+                .into_iter()
+                .find(|(id, _, _)| *id == request.owner)
+        {
+            self.activate_inline(action);
+            return;
+        }
         if request.action == a11y::Action::Click
             && let Some((_, key, _)) = self
                 .timeline

@@ -8,13 +8,7 @@ edition = "2024"
 publish = false
 
 [features]
-live = [
-    "dep:axum", "dep:base64", "dep:chacha20poly1305", "dep:eyeball",
-    "dep:futures-util", "dep:image-webp", "dep:grammers-client", "dep:grammers-session",
-    "dep:keyring", "dep:matrix-sdk", "dep:matrix-sdk-ui", "dep:qrcodegen",
-    "dep:redb", "dep:ruma-html", "dep:tokio", "dep:url", "dep:uuid",
-    "dep:zeroize", "dep:zune-jpeg",
-]
+fake = []
 dev = ["syna/reload", "syna-host-winit/reload", "syna-declarative/reload"]
 
 [dependencies]
@@ -24,25 +18,34 @@ unicode-segmentation = "1.14"
 syna-markdown = { path = "../syna/crates/syna-markdown" }
 unicode-normalization = "0.1"
 blake3 = "1"
-zune-jpeg={version="0.5.17",optional=true}
-eyeball={version="0.8.8",optional=true}
-ruma-html = { version = "0.10", optional = true }
-qrcodegen = { version = "1.8", optional = true }
-axum = { version = "0.8.9", optional = true }
-futures-util = { version = "0.3", optional = true }
-keyring = { version = "=3.6.3", features = ["sync-secret-service", "crypto-rust"], optional = true }
-matrix-sdk = { version = "=0.21.0", features = ["sso-login"], optional = true }
-matrix-sdk-ui = { version = "=0.21.0", optional = true }
-grammers-client = { version = "=0.12.0", optional = true }
-grammers-session = { version = "=0.12.0", default-features = false, features = ["serde"], optional = true }
-image-webp = { version = "0.2.4", optional = true }
-redb = { version = "3", optional = true }
-chacha20poly1305 = { version = "0.11", optional = true }
-base64 = { version = "0.22", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"], optional = true }
-url = { version = "2", optional = true }
-uuid = { version = "1", features = ["v4"], optional = true }
-zeroize = { version = "1", optional = true }
+zune-jpeg = "0.5.17"
+eyeball = "0.8.8"
+ruma-html = "0.10"
+qrcodegen = "1.8"
+axum = "0.8.9"
+futures-util = "0.3"
+dirs = "6"
+open = "5"
+matrix-sdk = { version = "=0.21.0", features = ["sso-login", "bundled-sqlite"] }
+matrix-sdk-ui = "=0.21.0"
+grammers-client = "=0.12.0"
+grammers-session = { version = "=0.12.0", default-features = false, features = [
+    "serde",
+] }
+image-webp = "0.2.4"
+redb = "3"
+chacha20poly1305 = "0.11"
+base64 = "0.22"
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "macros",
+    "time",
+    "sync",
+    "net",
+] }
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zeroize = "1"
 dejavu = "2.37.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -52,8 +55,30 @@ syna-declarative = { path = "../syna/crates/syna-declarative", default-features 
 syna-host-winit = { path = "../syna/crates/syna-host-winit" }
 syna-text-field = { path = "../syna/crates/syna-text-field" }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "=3.6.3", features = [
+    "sync-secret-service",
+    "crypto-rust",
+] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "=3.6.3", features = ["windows-native"] }
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "=3.6.3", features = ["apple-native"] }
+
+[dev-dependencies]
+tempfile = "3"
+
 [patch.crates-io]
 accesskit_macos = { path = "../syna/vendor/accesskit_macos" }
 
 [build-dependencies]
 syna-syntax = { path = "../syna/crates/syna-syntax", features = ["parser"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

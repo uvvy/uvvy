@@ -374,6 +374,7 @@ impl State {
                     emoji: key.to_string(),
                     count: senders.len(),
                     mine: senders.contains_key(&feed.user),
+                    peers: vec![],
                 })
                 .collect();
             message.reply_to = event
@@ -573,14 +574,17 @@ impl State {
                     .await?;
             }
             Request::React {
-                room: local, id, ..
+                room: local,
+                id,
+                emoji,
+                ..
             } => {
                 self.check_encryption(&room(local)?, local).await?;
                 self.feeds
                     .get(&local)
                     .ok_or(UNAVAILABLE)?
                     .timeline
-                    .toggle_reaction(&TimelineEventItemId::EventId(self.events.get(id)?), "👍")
+                    .toggle_reaction(&TimelineEventItemId::EventId(self.events.get(id)?), &emoji)
                     .await
                     .map_err(|_| UNAVAILABLE)?;
             }

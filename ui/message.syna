@@ -3,16 +3,26 @@ row left=16 right=16 top=6 bottom=2 align="stretch" justify=(message.mine ? "end
         column key="content" align="stretch" top=8 bottom=8 {
             grid key="byline" columns=1 rows=[20] flex.shrink=0 {
                 row key="metadata" left=11 right=11 gap=9 align="start" {
-                    caption key="author" text=message.author style.color=(message.mine ? "#33885e" : "#178fcc") style.font-size=13 strong=true flex.weight=1
+                    caption key="author" text=message.author style.color=message.color style.font-size=13 strong=true flex.weight=1
                     if message.plain {
                         caption key="status" text=message.detail style.color="#758e9c" style.font-size=11 flex.shrink=0
                     }
                 }
             }
             if message.quoted {
-                grid key="quote" columns=1 rows=[22] flex.shrink=0 {
-                    row key="inset" left=11 right=11 {
-                        caption key="reply" text=message.quote style.color="#348bb8" style.font-size=13 flex.weight=1
+                grid key="quote" columns=1 rows=[40,5] flex.shrink=0 {
+                    row key="inset" left=11 right=11 align="stretch" {
+                        grid key="panel" columns=1 rows=1 flex.weight=1 {
+                            row key="preview" left=7 right=6 gap=5 align="center" {
+                                if message.thumbnail {
+                                    grid key="photo" columns=[32] rows=[32] flex.shrink=0 {}
+                                }
+                                column key="excerpt" flex.weight=1 align="stretch" justify="center" gap=2 {
+                                    caption key="quotedAuthor" text=message.quotedAuthor style.color="#8445d8" style.font-size=12 strong=true
+                                    caption key="reply" text=message.quote style.color="#201635" style.font-size=13
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -35,10 +45,38 @@ row left=16 right=16 top=6 bottom=2 align="stretch" justify=(message.mine ? "end
             row key="text" left=11 right=11 flex.weight=1 align="stretch" {
                 caption key="body" multiline=true text=message.body style.color="#142536" style.font-size=14 flex.weight=1
             }
-            if message.media {
-                grid key="footer" columns=1 rows=[16] flex.shrink=0 {
-                    row key="metadata" right=11 justify="end" align="end" {
-                        caption key="status" text=message.detail style.color="#758e9c" style.font-size=11
+            if message.footer {
+                grid key="footer" columns=1 rows=[message.footerHeight] flex.shrink=0 {
+                    row key="inset" left=11 right=11 align="stretch" {
+                        grid key="line" columns=[1fr,message.timeWidth] rows=1 gap=4 flex.weight=1 {
+                            wrap key="pills" gap=4 run_gap=4 {
+                                for pill in message.reactions key=pill.id {
+                                    grid columns=[pill.width] rows=[22] {
+                                        chip key="base" text=" " round=true style.background=(pill.chosen ? (message.mine ? "#5eb452" : "#47a5df") : (message.mine ? "#c8efb5" : "#e5f3fc"))
+                                        row key="contents" gap=3 center=true {
+                                            caption key="emoji" text=pill.emoji style.font-size=15 style.color="#193952"
+                                            if pill.number {
+                                                caption key="count" text=pill.count style.color=(pill.chosen ? "#ffffff" : (message.mine ? "#3b8832" : "#297fb2")) style.font-size=12 strong=true
+                                            }
+                                            if pill.face {
+                                                row key="portraits" align="center" flex.shrink=0 {
+                                                    grid key="avatar" columns=[18] rows=[18] flex.shrink=0 {}
+                                                    if pill.second {
+                                                        grid key="second" columns=[18] rows=[18] flex.shrink=0 {}
+                                                    }
+                                                    if pill.third {
+                                                        grid key="third" columns=[18] rows=[18] flex.shrink=0 {}
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            row key="metadata" grid.column=1 justify="end" align="end" {
+                                caption key="status" text=message.detail style.color="#758e9c" style.font-size=11
+                            }
+                        }
                     }
                 }
             }
